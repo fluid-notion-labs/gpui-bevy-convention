@@ -29,7 +29,7 @@ use gpui::uniform_list;
 
 /// Card layout in canvas space: x, y, w, h.
 const BEVY_CARD: (f32, f32, f32, f32) = (40.0, 40.0, 380.0, 300.0);
-const DIFF_CARD: (f32, f32, f32, f32) = (460.0, 40.0, 760.0, 660.0);
+const DIFF_CARD: (f32, f32, f32, f32) = (40.0, 40.0, 740.0, 660.0);
 /// Sidebar width for the commit list.
 const SIDEBAR_WIDTH: f32 = 280.0;
 
@@ -91,6 +91,13 @@ fn main() {
                 },
             )
             .expect("failed to open window");
+
+        // The bevy viewport is the original showcase; hidden by default —
+        // set SHOW_BEVY=1 to get the cube card back on the canvas.
+        if std::env::var("SHOW_BEVY").is_err() {
+            cx.activate(true);
+            return;
+        }
 
         // The renderer filled the shared context during open_window.
         let viewport = bevy_viewport::Viewport::new(
@@ -387,12 +394,16 @@ impl Render for CanvasWindow {
                 .bg(rgb(0x313244))
                 .text_xs()
                 .text_color(rgb(0xcdd6f4))
-                .child(format!(
-                    "{} cubes · bevy {:.1} ms · zoom {:.2} · scroll: pan · ctrl+scroll: zoom · drag card: orbit",
-                    stress_count(),
-                    frame_ms,
-                    self.zoom,
-                )),
+                .child(if self.viewport.is_some() {
+                    format!(
+                        "{} cubes · bevy {:.1} ms · zoom {:.2} · scroll: pan · ctrl+scroll: zoom · drag card: orbit",
+                        stress_count(),
+                        frame_ms,
+                        self.zoom,
+                    )
+                } else {
+                    format!("zoom {:.2} · scroll: pan · ctrl+scroll: zoom", self.zoom)
+                }),
         );
 
         // --- diff pane as a card on the canvas (docked feel, but it

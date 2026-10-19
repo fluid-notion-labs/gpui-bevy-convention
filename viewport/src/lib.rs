@@ -527,3 +527,31 @@ fn attach_target_to_camera(
         }
     }
 }
+
+/// Detects a pre-GCN AMD GPU on the GL backend (Mesa r600, TeraScale
+/// family names). R600_COMPAT=1/0 overrides the detection.
+pub fn r600_compat() -> bool {
+    use std::sync::OnceLock;
+    static DETECTED: OnceLock<bool> = OnceLock::new();
+    if let Ok(forced) = std::env::var("R600_COMPAT") {
+        return forced == "1" || forced.eq_ignore_ascii_case("true");
+    }
+    *DETECTED.get_or_init(|| {
+        // A throwaway headless instance is fine for detection: we only
+        // enumerate adapter names, never create devices.
+        let instance = gpui_wgpu::WgpuContext::headless_instance();
+        const TERASCALE: [&str; 11] = [
+            "CEDAR", "PALM", "REDWOOD", "JUNIPER", "CYPRESS", "HEMLOCK", "BARTS", "TURKS",
+            "CAICOS", "SUMO", "CAULFIELD",
+        ];
+        gpui::block_on(instance.enumerate_adapters(wgpu::Backends::GL))
+            .iter()
+            .any(|adapter| {
+                let name = adapter.get_info().name.to_uppercase();
+                TERASCALE.iter().any(|family| name.contains(family))
+            })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// the canvas view

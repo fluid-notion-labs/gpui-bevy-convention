@@ -728,6 +728,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bevy",
+ "env_logger",
+ "gpui-linux-gpui-unofficial",
  "gpui-unofficial",
  "gpui-wgpu-gpui-unofficial",
 ]

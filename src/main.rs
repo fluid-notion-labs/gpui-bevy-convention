@@ -41,7 +41,7 @@ fn main() {
     // buffers the driver reports for compute/fragment but cannot provide in
     // the vertex stage, or bevy's pipelines fail at creation. Auto-detected;
     // R600_COMPAT=1/0 overrides. On modern hardware this is a no-op.
-    let config = match r600_compat() {
+    let config = match bevy_viewport::r600_compat() {
         true => config.with_constrained_limits(wgpu::Limits {
             max_storage_buffers_per_shader_stage: 0,
             ..Default::default()
@@ -103,7 +103,7 @@ fn main() {
         let viewport = bevy_viewport::Viewport::new(
             &gpu_context,
             bevy_viewport::ViewportOptions {
-                r600_compat: r600_compat(),
+                r600_compat: bevy_viewport::r600_compat(),
             },
             |app| {
                 app.insert_resource(SharedOrbit(orbit.clone()));
@@ -140,33 +140,6 @@ fn main() {
     });
 }
 
-/// Detects a pre-GCN AMD GPU on the GL backend (Mesa r600, TeraScale
-/// family names). R600_COMPAT=1/0 overrides the detection.
-fn r600_compat() -> bool {
-    use std::sync::OnceLock;
-    static DETECTED: OnceLock<bool> = OnceLock::new();
-    if let Ok(forced) = std::env::var("R600_COMPAT") {
-        return forced == "1" || forced.eq_ignore_ascii_case("true");
-    }
-    *DETECTED.get_or_init(|| {
-        // A throwaway headless instance is fine for detection: we only
-        // enumerate adapter names, never create devices.
-        let instance = gpui_wgpu::WgpuContext::headless_instance();
-        const TERASCALE: [&str; 11] = [
-            "CEDAR", "PALM", "REDWOOD", "JUNIPER", "CYPRESS", "HEMLOCK", "BARTS", "TURKS",
-            "CAICOS", "SUMO", "CAULFIELD",
-        ];
-        gpui::block_on(instance.enumerate_adapters(wgpu::Backends::GL))
-            .iter()
-            .any(|adapter| {
-                let name = adapter.get_info().name.to_uppercase();
-                TERASCALE.iter().any(|family| name.contains(family))
-            })
-    })
-}
-
-// ---------------------------------------------------------------------------
-// the canvas view
 // ---------------------------------------------------------------------------
 // the app view: commit sidebar | infinite canvas | diff pane
 // ---------------------------------------------------------------------------

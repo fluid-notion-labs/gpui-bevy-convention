@@ -18,3 +18,5 @@ bevy = { version = "0.19.1", default-features = false, features = [
 ] }
 gpui = { package = "gpui-unofficial", path = "../../../vendor/gpui-unofficial/crates/gpui", features = ["wgpu"] }
 gpui_wgpu = { package = "gpui-wgpu-gpui-unofficial", path = "../../../vendor/gpui-unofficial/crates/gpui_wgpu" }
+env_logger = "0.11"
+gpui_linux = { package = "gpui-linux-gpui-unofficial", path = "../../../vendor/gpui-unofficial/crates/gpui_linux" }

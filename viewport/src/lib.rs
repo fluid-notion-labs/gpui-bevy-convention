@@ -30,6 +30,7 @@ use std::sync::Arc;
 
 use bevy::{
     app::{App as BevyApp, PluginsState},
+    camera::RenderTarget,
     prelude::*,
     render::{
         renderer::{
@@ -141,6 +142,11 @@ impl Viewport {
                 handler: RefCell::new(None),
             }),
         })))
+    }
+
+    /// Bevy update time from the last painted frame, in milliseconds.
+    pub fn last_update_ms(&self) -> f32 {
+        self.0.inner.borrow().last_update_ms()
     }
 
     /// Sets the input handler. Called from the element's paint dispatch;
@@ -360,6 +366,7 @@ pub struct EmbeddedBevy {
     app: BevyApp,
     target: TargetHandle,
     size: (u32, u32),
+    last_update_ms: f32,
 }
 
 /// The offscreen image the viewport camera renders into.
@@ -427,6 +434,11 @@ impl EmbeddedBevy {
         // The embedding app's scene systems and resources.
         configure(&mut app);
 
+        // The offscreen target is created before `finish` so the camera
+        // attachment system can be registered with everything else.
+        let target = create_target(app.world_mut());
+        app.add_systems(PostUpdate, attach_target_to_camera);
+
         // What `App::run` normally does before the first update.
         while app.plugins_state() == PluginsState::Adding {
             bevy::tasks::tick_global_task_pools_on_main_thread();
@@ -434,13 +446,17 @@ impl EmbeddedBevy {
         app.finish();
         app.cleanup();
 
-        let (target, size) = create_target(&mut app.world_mut());
-        Self { app, target, size }
+        Self { app, target, size: INITIAL_SIZE, last_update_ms: 0.0 }
     }
 
     /// The render target's current size.
     pub fn target_size(&self) -> (u32, u32) {
         self.size
+    }
+
+    /// Duration of the most recent bevy update, in milliseconds.
+    pub fn last_update_ms(&self) -> f32 {
+        self.last_update_ms
     }
 
     /// Resizes the offscreen image; bevy recreates the GPU texture on the
@@ -462,7 +478,9 @@ impl EmbeddedBevy {
 
     /// Runs one bevy frame and returns the render target's texture view.
     pub fn update(&mut self) -> Option<wgpu::TextureView> {
+        let start = std::time::Instant::now();
         self.app.update();
+        self.last_update_ms = start.elapsed().as_secs_f32() * 1000.0;
         let render_app = self.app.get_sub_app(RenderApp)?;
         let gpu_image = render_app
             .world()
@@ -475,7 +493,7 @@ impl EmbeddedBevy {
     }
 }
 
-fn create_target(world: &mut bevy::ecs::world::World) -> (TargetHandle, (u32, u32)) {
+fn create_target(world: &mut bevy::ecs::world::World) -> TargetHandle {
     let mut image = Image::new_target_texture(
         INITIAL_SIZE.0,
         INITIAL_SIZE.1,
@@ -490,5 +508,22 @@ fn create_target(world: &mut bevy::ecs::world::World) -> (TargetHandle, (u32, u3
     let handle = world.resource_mut::<Assets<Image>>().add(image);
     let target = TargetHandle(handle);
     world.insert_resource(target.clone());
-    (target, INITIAL_SIZE)
+    target
+}
+
+/// Attaches the offscreen image as every active 3D camera's render target.
+/// Runs on `Added<Camera3d>` so cameras spawned at any point get wired up.
+fn attach_target_to_camera(
+    mut commands: Commands,
+    target: Option<Res<TargetHandle>>,
+    cameras: Query<(Entity, &Camera), Added<Camera3d>>,
+) {
+    let Some(target) = target else { return };
+    for (entity, camera) in &cameras {
+        if camera.is_active {
+            commands
+                .entity(entity)
+                .insert(RenderTarget::Image(target.0.clone().into()));
+        }
+    }
 }

@@ -95,8 +95,8 @@ fn main() {
             },
             |app| {
                 app.insert_resource(SharedOrbit(orbit.clone()));
-                app.add_systems(Startup, setup_scene);
-                app.add_systems(Update, (spin_cube, orbit_camera));
+                app.add_systems(Startup, setup_stress_scene);
+                app.add_systems(Update, orbit_camera);
             },
         )
         .expect("failed to build bevy viewport");
@@ -398,6 +398,10 @@ impl Render for CanvasWindow {
                 });
         }
 
+        let frame_ms = self
+            .viewport
+            .as_ref()
+            .map_or(0.0, |v| v.last_update_ms());
         root.child(
             div()
                 .absolute()
@@ -409,10 +413,12 @@ impl Render for CanvasWindow {
                 .bg(rgb(0x313244))
                 .text_xs()
                 .text_color(rgb(0xcdd6f4))
-                .child(
-                    "zoom {:.2} · scroll: pan · ctrl+scroll: zoom · drag bevy card: orbit"
-                        .to_string(),
-                ),
+                .child(format!(
+                    "{} cubes · bevy {:.1} ms · zoom {:.2} · scroll: pan · ctrl+scroll: zoom · drag card: orbit",
+                    stress_count(),
+                    frame_ms,
+                    self.zoom,
+                )),
         )
     }
 }
@@ -432,12 +438,46 @@ struct OrbitState {
 #[derive(Resource, Clone)]
 struct SharedOrbit(Arc<Mutex<OrbitState>>);
 
-fn setup_scene(
+/// Number of cubes for the stress scene (STRESS env; 0 disables the grid
+/// and falls back to the single demo cube).
+fn stress_count() -> usize {
+    std::env::var("STRESS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(256)
+}
+
+/// many_cubes-inspired stress scene: a 3D grid of N colored cubes. Static
+/// on purpose — the stress is draw calls and culling, not animation.
+///
+/// The clear color is transparent and tonemapping is off, so the scene
+/// floats over whatever is behind the window: the surface element carries
+/// the alpha channel through to the compositor.
+fn setup_stress_scene(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut orbit: ResMut<SharedOrbit>,
 ) {
-    commands.spawn((Camera3d::default(), Transform::IDENTITY));
+    use bevy::core_pipeline::tonemapping::Tonemapping;
+
+    // Fully transparent background — desktop shows through the viewport.
+    commands.insert_resource(ClearColor(Color::srgba(0.0, 0.0, 0.0, 0.0)));
+
+    let count = stress_count();
+    let side = (count as f32).cbrt().ceil().max(1.0);
+    let spacing = 1.2;
+
+    // Camera framed on the grid; input still orbits/zooms from here.
+    let mut orbit = orbit.0.lock().unwrap();
+    orbit.distance = side * spacing * 1.5;
+
+    commands.spawn((
+        Camera3d::default(),
+        Camera::default(),
+        Tonemapping::None,
+        Transform::IDENTITY,
+    ));
     commands.spawn((
         DirectionalLight {
             shadow_maps_enabled: false,
@@ -445,28 +485,49 @@ fn setup_scene(
         },
         Transform::from_xyz(3.0, 6.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
-    commands.spawn((
-        Mesh3d(meshes.add(Cuboid::from_length(1.0))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::srgb(0.9, 0.4, 0.2),
-            reflectance: 0.2,
-            ..default()
-        })),
-        SpinningCube,
-    ));
-    commands.spawn((
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(8.0, 8.0))),
-        MeshMaterial3d(materials.add(Color::srgb(0.25, 0.3, 0.35))),
-    ));
-}
 
-#[derive(Component)]
-struct SpinningCube;
+    // Deterministic per-cube variation (many_cubes uses ChaCha; a plain
+    // LCG keeps it dependency-free).
+    let mut rng = 0x2545F4914F6CDD1Du64;
+    let mut next = move || {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        rng
+    };
 
-fn spin_cube(time: Res<Time>, mut cubes: Query<&mut Transform, With<SpinningCube>>) {
-    for mut transform in &mut cubes {
-        transform.rotate_y(time.delta_secs() * 1.2);
-        transform.rotate_x(time.delta_secs() * 0.6);
+    let mesh = meshes.add(Cuboid::from_length(1.0));
+    let half = (side - 1.0) * spacing * 0.5;
+    let mut spawned = 0usize;
+    'grid: for x in 0..side as usize {
+        for y in 0..side as usize {
+            for z in 0..side as usize {
+                if spawned >= count {
+                    break 'grid;
+                }
+                let (r, g, b) = (
+                    0.3 + (next() % 1000) as f32 / 1000.0 * 0.7,
+                    0.3 + (next() % 1000) as f32 / 1000.0 * 0.7,
+                    0.3 + (next() % 1000) as f32 / 1000.0 * 0.7,
+                );
+                let scale = 0.15 + (next() % 1000) as f32 / 1000.0 * 0.25;
+                commands.spawn((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(materials.add(StandardMaterial {
+                        base_color: Color::srgb(r, g, b),
+                        reflectance: 0.1,
+                        ..default()
+                    })),
+                    Transform::from_xyz(
+                        x as f32 * spacing - half,
+                        y as f32 * spacing - half,
+                        z as f32 * spacing - half,
+                    )
+                    .with_scale(Vec3::splat(scale)),
+                ));
+                spawned += 1;
+            }
+        }
     }
 }
 

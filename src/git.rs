@@ -11,6 +11,8 @@ use git2::{Delta, Oid, Repository};
 const MAX_LINES_PER_FILE: usize = 120;
 /// Stop adding files after this many diff lines in total.
 const MAX_TOTAL_LINES: usize = 500;
+/// Show at most this many files per diff; the rest are counted only.
+const MAX_FILES: usize = 10;
 
 #[derive(Clone)]
 pub struct CommitSummary {
@@ -36,6 +38,8 @@ pub struct CommitDiff {
     pub subject: String,
     pub author: String,
     pub files: Vec<FileDiff>,
+    /// Total changed files, including any past MAX_FILES.
+    pub total_files: usize,
 }
 
 pub struct GitLog {
@@ -87,6 +91,7 @@ impl GitLog {
                 subject: format!("diff failed: {error}"),
                 author: String::new(),
                 files: Vec::new(),
+                total_files: 0,
             },
         }
     }
@@ -106,6 +111,7 @@ impl GitLog {
                 .diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), Some(&mut options))?;
 
         let mut files = Vec::new();
+        let mut total_files = 0usize;
         let mut total = 0usize;
         for index in 0..diff.deltas().len() {
             let delta = diff.get_delta(index).ok_or_else(|| anyhow::anyhow!("delta {index} missing"))?;
@@ -116,6 +122,12 @@ impl GitLog {
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "?".into());
             if delta.flags().is_binary() || delta.status() == Delta::Unmodified {
+                continue;
+            }
+            total_files += 1;
+            // Past either cap, count the file but skip the expensive patch
+            // walk — we already have everything needed for display.
+            if files.len() >= MAX_FILES || total > MAX_TOTAL_LINES {
                 continue;
             }
             let mut file = FileDiff {
@@ -150,7 +162,6 @@ impl GitLog {
             files.push(file);
             if total > MAX_TOTAL_LINES {
                 files.last_mut().unwrap().truncated = true;
-                break;
             }
         }
         Ok(CommitDiff {
@@ -158,6 +169,7 @@ impl GitLog {
             subject,
             author,
             files,
+            total_files,
         })
     }
 }

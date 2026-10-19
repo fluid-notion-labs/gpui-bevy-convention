@@ -27,9 +27,10 @@ mod git;
 use git::GitLog;
 
 /// Card layout in canvas space: x, y, w, h.
-const BEVY_CARD: (f32, f32, f32, f32) = (40.0, 60.0, 520.0, 360.0);
-const COMMITS_CARD: (f32, f32, f32, f32) = (600.0, 60.0, 260.0, 520.0);
-const DIFF_CARD: (f32, f32, f32, f32) = (900.0, 60.0, 500.0, 620.0);
+const BEVY_CARD: (f32, f32, f32, f32) = (40.0, 60.0, 360.0, 280.0);
+const DIFF_CARD: (f32, f32, f32, f32) = (430.0, 40.0, 340.0, 560.0);
+/// Sidebar width for the commit list.
+const SIDEBAR_WIDTH: f32 = 280.0;
 
 fn main() {
     let _ = env_logger::try_init();
@@ -181,9 +182,88 @@ impl Render for CanvasWindow {
         window.request_animation_frame();
         let bevy_screen_bounds = self.card_bounds(BEVY_CARD);
 
-        let mut root = div()
+        // Commit list lives in a fixed sidebar; the canvas (viewport +
+        // diff card) fills the rest. All commits are listed, scrollable.
+        let mut items = Vec::new();
+        if let Some(log) = self.git.as_ref() {
+            for commit in &log.commits {
+                let selected = self.selected.as_deref() == Some(commit.id.as_str());
+                let id = commit.id.clone();
+                items.push(
+                    div()
+                        .id(SharedString::from(format!("commit-{}", commit.id)))
+                        .flex()
+                        .flex_col()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .bg(if selected {
+                            rgb(0x45475a)
+                        } else {
+                            rgb(0x1e1e2e)
+                        })
+                        .hover(move |style| {
+                            if selected {
+                                style
+                            } else {
+                                style.bg(rgb(0x313244))
+                            }
+                        })
+                        .on_click({
+                            let id = id.clone();
+                            cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
+                                this.selected = Some(id.clone());
+                                cx.notify();
+                            })
+                        })
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(0x89b4fa))
+                                .child(commit.short.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(0xcdd6f4))
+                                .child(commit.subject.clone()),
+                        ),
+                );
+            }
+        }
+
+        let sidebar = div()
+            .w(px(SIDEBAR_WIDTH))
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(0x181825))
+            .border_r_1()
+            .border_color(rgb(0x313244))
+            .child(
+                div()
+                    .p_2()
+                    .text_xs()
+                    .text_color(rgb(0xa6adc8))
+                    .child(self.git.as_ref().map_or_else(
+                        || "commits".to_string(),
+                        |log| format!("commits ({})", log.commits.len()),
+                    )),
+            )
+            .child(
+                div()
+                    .id("commit-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(items),
+            );
+
+        let mut canvas = div()
             .id("canvas")
-            .size_full()
+            .flex_1()
+            .h_full()
             .overflow_hidden()
             .bg(rgb(0x11111b))
             // Scroll: ctrl+zoom around cursor, plain scroll pans — except
@@ -211,7 +291,7 @@ impl Render for CanvasWindow {
         // Bevy viewport card.
         if let Some(viewport) = self.viewport.as_ref() {
             let bounds = self.card_bounds(BEVY_CARD);
-            root = root.child(
+            canvas = canvas.child(
                 div()
                     .absolute()
                     .left(bounds.origin.x)
@@ -227,111 +307,31 @@ impl Render for CanvasWindow {
             );
         }
 
-        // Git history cards.
+        // Diff card for the selected commit.
         if self.git.is_some() {
-            let list_bounds = self.card_bounds(COMMITS_CARD);
             let diff_bounds = self.card_bounds(DIFF_CARD);
-
-            // Commit list: click selects.
-            let mut items = Vec::new();
-            if let Some(log) = self.git.as_ref() {
-                for commit in &log.commits {
-                    let selected = self.selected.as_deref() == Some(commit.id.as_str());
-                    let id = commit.id.clone();
-                    items.push(
-                        div()
-                            .id(SharedString::from(format!("commit-{}", commit.id)))
-                            .flex()
-                            .flex_col()
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .bg(if selected {
-                                rgb(0x45475a)
-                            } else {
-                                rgb(0x1e1e2e)
-                            })
-                            .hover(move |style| {
-                                if selected {
-                                    style
-                                } else {
-                                    style.bg(rgb(0x313244))
-                                }
-                            })
-                            .on_click({
-                                let id = id.clone();
-                                cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
-                                    this.selected = Some(id.clone());
-                                    cx.notify();
-                                })
-                            })
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(0x89b4fa))
-                                    .child(commit.short.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(0xcdd6f4))
-                                    .child(commit.subject.clone()),
-                            ),
-                    );
-                }
-            }
-
-            root = root
-                .child(
-                    div()
-                        .absolute()
-                        .left(list_bounds.origin.x)
-                        .top(list_bounds.origin.y)
-                        .w(list_bounds.size.width)
-                        .h(list_bounds.size.height)
-                        .flex()
-                        .flex_col()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(0x313244))
-                        .bg(rgb(0x181825))
-                        .overflow_hidden()
-                        .child(
-                            div().p_2().child(
-                                div().text_xs().text_color(rgb(0xa6adc8)).child(
-                                    self.git.as_ref().map_or_else(
-                                        || "commits".to_string(),
-                                        |log| format!("commits ({})", log.commits.len()),
-                                    ),
-                                ),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .id("commit-list")
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .children(items),
-                        ),
-                )
-                // Diff card for the selected commit.
-                .child({
+            canvas = canvas.child({
                     let diff_view = self
                         .git
                         .as_mut()
                         .zip(self.selected.clone())
                         .and_then(|(log, selected)| log.diff(&selected).cloned());
-                    let (header, files) = match diff_view {
-                        Some(diff) => (
-                            format!("{} · {} · {}", diff.short, diff.subject, diff.author),
-                            diff.files,
-                        ),
-                        None => ("select a commit".into(), Vec::new()),
+                    let (header, diff_files, more) = match diff_view {
+                        Some(diff) => {
+                            let more = diff
+                                .total_files
+                                .checked_sub(diff.files.len())
+                                .filter(|n| *n > 0);
+                            (
+                                format!("{} · {} · {}", diff.short, diff.subject, diff.author),
+                                diff.files,
+                                more,
+                            )
+                        }
+                        None => ("select a commit".into(), Vec::new(), None),
                     };
                     let mut content = div().id("diff-content").flex().flex_col().gap_2().p_2();
-                    for file in files {
+                    for file in diff_files {
                         content = content.child(
                             div()
                                 .flex()
@@ -366,6 +366,10 @@ impl Render for CanvasWindow {
                                 }),
                         );
                     }
+                    if let Some(n) = more {
+                        content = content
+                            .child(div().text_xs().text_color(rgb(0x6c7086)).child(format!("+ {n} more files")));
+                    }
                     div()
                         .absolute()
                         .left(diff_bounds.origin.x)
@@ -396,13 +400,14 @@ impl Render for CanvasWindow {
                                 .child(content),
                         )
                 });
+
         }
 
         let frame_ms = self
             .viewport
             .as_ref()
             .map_or(0.0, |v| v.last_update_ms());
-        root.child(
+        canvas = canvas.child(
             div()
                 .absolute()
                 .top_2()
@@ -419,7 +424,15 @@ impl Render for CanvasWindow {
                     frame_ms,
                     self.zoom,
                 )),
-        )
+        );
+
+        div()
+            .id("root")
+            .flex()
+            .size_full()
+            .bg(rgb(0x11111b))
+            .child(sidebar)
+            .child(canvas)
     }
 }
 

@@ -7,12 +7,8 @@ use std::path::Path;
 
 use git2::{Delta, Oid, Repository};
 
-/// Show at most this many diff lines per file.
-const MAX_LINES_PER_FILE: usize = 120;
-/// Stop adding files after this many diff lines in total.
-const MAX_TOTAL_LINES: usize = 500;
-/// Show at most this many files per diff; the rest are counted only.
-const MAX_FILES: usize = 10;
+/// Stop collecting diff lines after this many in one file.
+const MAX_LINES_PER_FILE: usize = 400;
 
 #[derive(Clone)]
 pub struct CommitSummary {
@@ -124,12 +120,6 @@ impl GitLog {
             if delta.flags().is_binary() || delta.status() == Delta::Unmodified {
                 continue;
             }
-            total_files += 1;
-            // Past either cap, count the file but skip the expensive patch
-            // walk — we already have everything needed for display.
-            if files.len() >= MAX_FILES || total > MAX_TOTAL_LINES {
-                continue;
-            }
             let mut file = FileDiff {
                 path,
                 added: 0,
@@ -160,9 +150,6 @@ impl GitLog {
             }
             total += file.added + file.removed;
             files.push(file);
-            if total > MAX_TOTAL_LINES {
-                files.last_mut().unwrap().truncated = true;
-            }
         }
         Ok(CommitDiff {
             short,

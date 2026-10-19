@@ -1,9 +1,14 @@
-//! A transparent window with a cube grid floating over the desktop.
+//! A transparent window with a helix of cubes spiraling up over the
+//! desktop.
 //!
 //! The whole surface carries alpha: the scene renders with a transparent
 //! clear color, and whatever the camera doesn't see through the viewport
 //! texture becomes a hole in the window — the compositor shows the
-//! desktop behind it. Drag to orbit, scroll to zoom the camera.
+//! desktop behind it.
+//!
+//! Drag to orbit, scroll to zoom the camera, `w` speeds the spiral up,
+//! `s` slows it down. When a cube reaches the top of the column it
+//! re-enters at the bottom at a random spot.
 //!
 //! Run with `cargo run -p bevy-viewport --example transparent_cubes`.
 
@@ -12,8 +17,8 @@ use std::sync::{Arc, Mutex};
 use bevy::prelude::*;
 use gpui::{
     prelude::*,
-    px, App, Application, Bounds, Context, IntoElement, ParentElement, Pixels, Render, Styled,
-    Window, WindowBounds, WindowOptions, size,
+    px, App, Application, Bounds, Context, FocusHandle, IntoElement, ParentElement, Pixels,
+    Render, Styled, Window, WindowBounds, WindowOptions, size,
 };
 use gpui_wgpu::{GpuContext, GpuContextConfig};
 
@@ -33,7 +38,11 @@ fn main() {
     let gpu_context = GpuContext::new(config);
     let platform = gpui_linux::current_platform_with_gpu(gpu_context.clone());
 
-    let orbit: Arc<Mutex<OrbitState>> = Arc::default();
+    let orbit = Arc::new(Mutex::new(OrbitState {
+        distance: 16.0,
+        ..Default::default()
+    }));
+    let speed: Arc<Mutex<f32>> = Arc::new(Mutex::new(1.0));
 
     Application::with_platform(platform).run(move |cx: &mut App| {
         let bounds = Bounds {
@@ -46,7 +55,13 @@ fn main() {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     ..Default::default()
                 },
-                |_, cx| cx.new(|_| OverlayView { viewport: None }),
+                |_, cx| {
+                    cx.new(|cx| OverlayView {
+                        viewport: None,
+                        focus_handle: cx.focus_handle(),
+                        speed: speed.clone(),
+                    })
+                },
             )
             .expect("failed to open window");
 
@@ -57,8 +72,9 @@ fn main() {
             },
             |app| {
                 app.insert_resource(SharedOrbit(orbit.clone()));
+                app.insert_resource(SharedSpeed(speed.clone()));
                 app.add_systems(Startup, setup_scene);
-                app.add_systems(Update, orbit_camera);
+                app.add_systems(Update, (orbit_camera, spiral));
             },
         )
         .expect("failed to build viewport");
@@ -81,8 +97,10 @@ fn main() {
         }
 
         window
-            .update(cx, |view: &mut OverlayView, _, _| {
+            .update(cx, |view: &mut OverlayView, window, cx| {
                 view.viewport = Some(viewport);
+                // Keyboard goes to the overlay div.
+                view.focus_handle.focus(window, cx);
             })
             .unwrap();
 
@@ -92,18 +110,53 @@ fn main() {
 
 struct OverlayView {
     viewport: Option<Viewport>,
+    focus_handle: FocusHandle,
+    speed: Arc<Mutex<f32>>,
 }
 
 impl Render for OverlayView {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Keep frames coming so the scene animates.
         window.request_animation_frame();
-        match &self.viewport {
-            Some(viewport) => viewport.element().into_any_element(),
-            // First frame: nothing painted, the window is fully
-            // transparent until the viewport element exists.
-            None => gpui::div().into_any_element(),
-        }
+
+        let speed_label = format!("speed ×{:.2}", *self.speed.lock().unwrap());
+
+        gpui::div()
+            .id("overlay")
+            .size_full()
+            .track_focus(&self.focus_handle)
+            .on_key_down({
+                let speed = self.speed.clone();
+                move |event: &gpui::KeyDownEvent, _, _| {
+                    let factor = match event.keystroke.key.as_str() {
+                        "w" | "W" => 1.15,
+                        "s" | "S" => 1.0 / 1.15,
+                        _ => return,
+                    };
+                    let mut speed = speed.lock().unwrap();
+                    *speed = (*speed * factor).clamp(0.05, 10.0);
+                }
+            })
+            .child(match &self.viewport {
+                Some(viewport) => viewport.element().into_any_element(),
+                // First frame: nothing painted, the window is fully
+                // transparent until the viewport element exists.
+                None => gpui::div().size_full().into_any_element(),
+            })
+            .child(
+                // A small floating readout; the desktop shows around it.
+                gpui::div()
+                    .absolute()
+                    .bottom_2()
+                    .left_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(gpui::rgb(0x313244))
+                    .text_xs()
+                    .text_color(gpui::rgb(0xcdd6f4))
+                    .child(speed_label),
+            )
     }
 }
 
@@ -119,25 +172,38 @@ struct OrbitState {
 #[derive(Resource, Clone)]
 struct SharedOrbit(Arc<Mutex<OrbitState>>);
 
+/// Spiral speed multiplier, driven by the gpui key handler.
+#[derive(Resource, Clone)]
+struct SharedSpeed(Arc<Mutex<f32>>);
+
+/// One cube on the rising helix.
+#[derive(Component)]
+struct Spiral {
+    angle: f32,
+    radius: f32,
+    y: f32,
+    rise: f32,
+    spin: f32,
+}
+
+const TOP: f32 = 6.0;
+const BOTTOM: f32 = -6.0;
+
 fn setup_scene(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    orbit: ResMut<SharedOrbit>,
 ) {
     use bevy::core_pipeline::tonemapping::Tonemapping;
 
     // Fully transparent: the window is a hole wherever nothing renders.
     commands.insert_resource(ClearColor(Color::srgba(0.0, 0.0, 0.0, 0.0)));
 
-    let mut orbit = orbit.0.lock().unwrap();
-    orbit.distance = 8.0;
-
     commands.spawn((
         Camera3d::default(),
         Camera::default(),
         Tonemapping::None,
-        Transform::IDENTITY,
+        Transform::from_xyz(0.0, 0.0, 14.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
     commands.spawn((
         DirectionalLight {
@@ -147,8 +213,49 @@ fn setup_scene(
         Transform::from_xyz(3.0, 6.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 
-    // A 6×6×6 grid of colored cubes, deterministic per-run.
+    // Deterministic RNG for the initial scatter.
     let mut rng = 0x2545F4914F6CDD1Du64;
+    let unit = |rng: &mut u64| {
+        *rng ^= *rng << 13;
+        *rng ^= *rng >> 7;
+        *rng ^= *rng << 17;
+        (*rng % 1000) as f32 / 1000.0
+    };
+
+    let mesh = meshes.add(Cuboid::from_length(0.45));
+    for _ in 0..100 {
+        // Randomly placed along the column, then spiraling.
+        let (r, g, b) = (unit(&mut rng), unit(&mut rng), unit(&mut rng));
+        commands.spawn((
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                base_color: Color::srgb(r, g, b),
+                reflectance: 0.1,
+                ..default()
+            })),
+            Spiral {
+                angle: unit(&mut rng) * std::f32::consts::TAU,
+                radius: 1.2 + unit(&mut rng) * 2.0,
+                y: BOTTOM + unit(&mut rng) * (TOP - BOTTOM),
+                rise: 0.4 + unit(&mut rng) * 0.6,
+                spin: 0.8 + unit(&mut rng) * 0.8,
+            },
+        ));
+    }
+}
+
+/// Moves each cube along the helix; at the top it re-enters at the
+/// bottom at a random spot.
+fn spiral(
+    time: Res<Time>,
+    speed: Res<SharedSpeed>,
+    mut query: Query<(&mut Spiral, &mut Transform)>,
+) {
+    let speed = *speed.0.lock().unwrap();
+    let dt = time.delta_secs() * speed;
+
+    // System-local RNG for re-entry spots.
+    let mut rng = 0xA5A5A5A5A5A5A5A5u64 ^ time.elapsed_secs().to_bits() as u64;
     let mut next = move || {
         rng ^= rng << 13;
         rng ^= rng >> 7;
@@ -156,34 +263,22 @@ fn setup_scene(
         rng
     };
 
-    let mesh = meshes.add(Cuboid::from_length(1.0));
-    let spacing = 1.4;
-    let half = 2.5 * spacing;
-    for x in 0..6 {
-        for y in 0..6 {
-            for z in 0..6 {
-                let (r, g, b) = (
-                    0.3 + (next() % 1000) as f32 / 1000.0 * 0.7,
-                    0.3 + (next() % 1000) as f32 / 1000.0 * 0.7,
-                    0.3 + (next() % 1000) as f32 / 1000.0 * 0.7,
-                );
-                let scale = 0.25 + (next() % 1000) as f32 / 1000.0 * 0.35;
-                commands.spawn((
-                    Mesh3d(mesh.clone()),
-                    MeshMaterial3d(materials.add(StandardMaterial {
-                        base_color: Color::srgb(r, g, b),
-                        reflectance: 0.1,
-                        ..default()
-                    })),
-                    Transform::from_xyz(
-                        x as f32 * spacing - half,
-                        y as f32 * spacing - half,
-                        z as f32 * spacing - half,
-                    )
-                    .with_scale(Vec3::splat(scale)),
-                ));
-            }
+    for (mut spiral, mut transform) in &mut query {
+        spiral.angle += spiral.spin * dt;
+        spiral.y += spiral.rise * dt;
+        if spiral.y > TOP {
+            spiral.y = BOTTOM;
+            spiral.angle = (next() % 1000) as f32 / 1000.0 * std::f32::consts::TAU;
+            spiral.radius = 1.2 + (next() % 1000) as f32 / 1000.0 * 2.0;
         }
+        transform.translation = Vec3::new(
+            spiral.angle.cos() * spiral.radius,
+            spiral.y,
+            spiral.angle.sin() * spiral.radius,
+        );
+        // Tumble along the helix tangent.
+        transform.rotation = Quat::from_rotation_y(-spiral.angle)
+            * Quat::from_rotation_x(spiral.angle * 0.5);
     }
 }
 

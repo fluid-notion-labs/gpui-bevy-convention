@@ -1,78 +1,55 @@
-//! An infinite canvas of cards, one of which is a live bevy viewport.
+//! An infinite canvas of cards: a live bevy viewport, a commit list, and
+//! the selected commit's diff.
 //!
-//! The minimal-canvas sibling of the fork's `infinite_canvas` example:
-//! cards live in canvas space, are panned (scroll) and zoomed
-//! (ctrl+scroll, around the cursor), and each is positioned by simple
-//! math — no texture windows, no culling, just layout.
+//! The minimal-canvas sibling of the fork's `infinite`_`canvas` example:
+//! cards live in canvas space, are panned (scroll) and zoomed (ctrl+scroll,
+//! around the cursor). No texture windows, no culling — just layout.
 //!
-//! The bevy card is the point of the exercise: a headless bevy app
-//! rendering on gpui's own wgpu device (see `EmbeddedBevy`), whose frame
-//! texture is painted into the card by a custom element. Drag rotates
-//! the camera, scroll over the card zooms it, and the bevy render target
-//! tracks the card's painted size — zooming the canvas re-renders bevy
-//! at the higher resolution.
+//! The bevy card comes from the `bevy-viewport` library crate: a headless
+//! bevy app rendering on gpui's own wgpu device, shown zero-copy through
+//! the fork's surface element. Drag orbits the camera, scroll on the card
+//! zooms it, and the render target tracks the card's painted size.
+//!
+//! The git cards (libgit2) show the host repository's history: click a
+//! commit to see its diff on the right.
 
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
-use bevy::{
-    app::{App as BevyApp, PluginsState},
-    camera::RenderTarget,
-    prelude::*,
-    render::{
-        renderer::{
-            RenderAdapter, RenderAdapterInfo, RenderDevice, RenderInstance, RenderQueue,
-            WgpuWrapper,
-        },
-        render_asset::RenderAssets,
-        render_resource::{Extent3d, TextureFormat, TextureUsages},
-        settings::RenderCreation,
-        texture::GpuImage,
-        RenderPlugin,
-        RenderApp,
-    },
-    window::{ExitCondition, WindowPlugin},
-    winit::WinitPlugin,
-};
-mod git;
-
-use git::GitLog;
-
+use bevy::prelude::*;
 use gpui::{
     prelude::*,
-    div, App, AppContext, Application, ClickEvent, SharedString, Bounds, Context, CursorStyle, DevicePixels, DispatchPhase,
-    Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Point, Render, ScrollWheelEvent, Size, Style, StyleRefinement, Styled, SurfaceSource, Window,
-    WindowBounds, WindowOptions, px, rgb, size,
+    div, px, App, AppContext, Application, Bounds, ClickEvent, Context, IntoElement, ParentElement,
+    Pixels, Point, Render, SharedString, Styled, Window, WindowBounds, WindowOptions, rgb, size,
 };
 use gpui_wgpu::{GpuContext, GpuContextConfig, wgpu};
 
-const VIEWPORT_SIZE: UVec2 = UVec2::new(320, 220);
+mod git;
+use git::GitLog;
+
+/// Card layout in canvas space: x, y, w, h.
+const BEVY_CARD: (f32, f32, f32, f32) = (40.0, 60.0, 520.0, 360.0);
+const COMMITS_CARD: (f32, f32, f32, f32) = (600.0, 60.0, 260.0, 520.0);
+const DIFF_CARD: (f32, f32, f32, f32) = (900.0, 60.0, 500.0, 620.0);
 
 fn main() {
     let _ = env_logger::try_init();
 
-    // Empty context with the knobs bevy wants (see EmbeddedBevy::new).
-    let config = GpuContextConfig::default()
-        .with_all_adapter_features(true)
-        .with_constrained_limits(wgpu::Limits {
-            // r600: zero storage buffers in the VERTEX stage, but wgpu
-            // reports the stage-independent compute/fragment count, so
-            // bevy would pick storage bindings and GL rejects the pipeline
-            // ("Too many vertex shader storage blocks"). Force 0 so bevy's
-            // AVAILABLE_STORAGE_BUFFER_BINDINGS def selects uniform-buffer
-            // paths. (Same workaround mbed uses; see research/r600-bevy.)
+    let config = GpuContextConfig::default().with_all_adapter_features(true);
+    // r600 (pre-GCN AMD, GL-only): the shared device must hide the storage
+    // buffers the driver reports for compute/fragment but cannot provide in
+    // the vertex stage, or bevy's pipelines fail at creation. Auto-detected;
+    // R600_COMPAT=1/0 overrides. On modern hardware this is a no-op.
+    let config = match r600_compat() {
+        true => config.with_constrained_limits(wgpu::Limits {
             max_storage_buffers_per_shader_stage: 0,
             ..Default::default()
-        });
+        }),
+        false => config,
+    };
     let gpu_context = GpuContext::new(config);
     let platform = gpui_linux::current_platform_with_gpu(gpu_context.clone());
 
-    let shared = Rc::new(ViewportShared::default());
-    let self_shared_orbit = shared.orbit.clone();
-    let mut selected: Option<String> = None;
+    let orbit: Arc<Mutex<OrbitState>> = Arc::default();
 
     Application::with_platform(platform).run(move |cx: &mut App| {
         let bounds = Bounds {
@@ -86,59 +63,64 @@ fn main() {
                     ..Default::default()
                 },
                 |_, cx| {
-                    cx.new(|_| {
-                        let repo_path = std::env::var("REPO_PATH").unwrap_or_else(|_| {
-                            "/mnt/data/projects/explorations/vendor/gpui-unofficial".into()
-                        });
-                        let git = match GitLog::open(std::path::Path::new(&repo_path)) {
-                            Ok(mut log) => {
-                                let first = log.commits.first().map(|c| c.id.clone());
-                                selected = first;
-                                Some(log)
-                            }
-                            Err(error) => {
-                                eprintln!("git: {error}");
-                                None
-                            }
-                        };
-                        CanvasWindow {
-                            bevy: None,
-                            shared: shared.clone(),
-                            git,
-                            selected,
-                            pan: Point::new(px(30.0), px(30.0)),
-                            zoom: 1.0,
+                    let repo_path = std::env::var("REPO_PATH").unwrap_or_else(|_| {
+                        "/mnt/data/projects/explorations/vendor/gpui-unofficial".into()
+                    });
+                    let git = match GitLog::open(std::path::Path::new(&repo_path)) {
+                        Ok(log) => Some(log),
+                        Err(error) => {
+                            eprintln!("git: {error}");
+                            None
                         }
+                    };
+                    let selected = git.as_ref().and_then(|log| {
+                        log.commits.first().map(|commit| commit.id.clone())
+                    });
+                    cx.new(|_| CanvasWindow {
+                        viewport: None,
+                        git,
+                        selected,
+                        pan: Point::new(px(30.0), px(30.0)),
+                        zoom: 1.0,
                     })
                 },
             )
             .expect("failed to open window");
 
-        // The renderer filled the shared context during open_window; now
-        // hand its device to bevy.
-        let (device, queue, adapter_info, adapter, instance) = gpu_context
-            .with_context(|c| {
-                (
-                    c.device.clone(),
-                    c.queue.clone(),
-                    c.adapter.get_info(),
-                    c.adapter.clone(),
-                    c.instance.clone(),
-                )
-            })
-            .expect("renderer must fill the shared context");
+        // The renderer filled the shared context during open_window.
+        let viewport = bevy_viewport::Viewport::new(
+            &gpu_context,
+            bevy_viewport::ViewportOptions {
+                r600_compat: r600_compat(),
+            },
+            |app| {
+                app.insert_resource(SharedOrbit(orbit.clone()));
+                app.add_systems(Startup, setup_scene);
+                app.add_systems(Update, (spin_cube, orbit_camera));
+            },
+        )
+        .expect("failed to build bevy viewport");
 
-        let bevy = EmbeddedBevy::new(
-            device,
-            queue,
-            adapter_info,
-            adapter,
-            instance,
-            self_shared_orbit.clone(),
-        );
+        {
+            let orbit = orbit.clone();
+            viewport.on_input(move |event| match event {
+                bevy_viewport::InputEvent::Drag { dx, dy } => {
+                    let mut orbit = orbit.lock().unwrap();
+                    orbit.yaw -= dx * 0.01;
+                    orbit.pitch = (orbit.pitch + dy * 0.01).clamp(-1.45, 1.45);
+                }
+                bevy_viewport::InputEvent::Scroll { dy } => {
+                    let mut orbit = orbit.lock().unwrap();
+                    let factor = (-dy / 300.0).exp();
+                    orbit.distance = (orbit.distance * factor).clamp(1.5, 30.0);
+                }
+                _ => {}
+            });
+        }
+
         window_handle
             .update(cx, |this: &mut CanvasWindow, _window, _cx| {
-                this.bevy = Some(bevy);
+                this.viewport = Some(viewport);
             })
             .unwrap();
 
@@ -146,60 +128,37 @@ fn main() {
     });
 }
 
-// ---------------------------------------------------------------------------
-// shared state between the gpui element and the bevy world
-// ---------------------------------------------------------------------------
-
-/// Camera orbit parameters, written by mouse input on the card and read by
-/// a bevy system each frame.
-#[derive(Clone, Copy)]
-struct OrbitState {
-    yaw: f32,
-    pitch: f32,
-    distance: f32,
-}
-
-impl Default for OrbitState {
-    fn default() -> Self {
-        Self {
-            yaw: -0.7,
-            pitch: 0.55,
-            distance: 5.0,
-        }
+/// Detects a pre-GCN AMD GPU on the GL backend (Mesa r600, TeraScale
+/// family names). R600_COMPAT=1/0 overrides the detection.
+fn r600_compat() -> bool {
+    use std::sync::OnceLock;
+    static DETECTED: OnceLock<bool> = OnceLock::new();
+    if let Ok(forced) = std::env::var("R600_COMPAT") {
+        return forced == "1" || forced.eq_ignore_ascii_case("true");
     }
-}
-
-/// Everything the `BevySurface` element and the view share on the UI thread.
-#[derive(Default)]
-struct ViewportShared {
-    /// Latest bevy frame: (texture view, actual texture size).
-    view: RefCell<Option<(wgpu::TextureView, UVec2)>>,
-    /// The card's painted bounds from the last frame (logical px, incl. zoom).
-    painted_bounds: Cell<Option<Bounds<Pixels>>>,
-    orbit: Arc<Mutex<OrbitState>>,
-    dragging: Cell<bool>,
-    last_pos: Cell<Option<Point<Pixels>>>,
-}
-
-impl ViewportShared {
-    fn orbit(&self) -> MutexGuard<'_, OrbitState> {
-        self.orbit.lock().unwrap()
-    }
+    *DETECTED.get_or_init(|| {
+        // A throwaway headless instance is fine for detection: we only
+        // enumerate adapter names, never create devices.
+        let instance = gpui_wgpu::WgpuContext::headless_instance();
+        const TERASCALE: [&str; 11] = [
+            "CEDAR", "PALM", "REDWOOD", "JUNIPER", "CYPRESS", "HEMLOCK", "BARTS", "TURKS",
+            "CAICOS", "SUMO", "CAULFIELD",
+        ];
+        gpui::block_on(instance.enumerate_adapters(wgpu::Backends::GL))
+            .iter()
+            .any(|adapter| {
+                let name = adapter.get_info().name.to_uppercase();
+                TERASCALE.iter().any(|family| name.contains(family))
+            })
+    })
 }
 
 // ---------------------------------------------------------------------------
 // the canvas view
 // ---------------------------------------------------------------------------
 
-/// Canvas-space card layout: x, y, w, h. The bevy card is bigger and gets
-/// the live viewport.
-const BEVY_CARD: (f32, f32, f32, f32) = (40.0, 60.0, 520.0, 360.0);
-const COMMITS_CARD: (f32, f32, f32, f32) = (600.0, 60.0, 260.0, 520.0);
-const DIFF_CARD: (f32, f32, f32, f32) = (900.0, 60.0, 500.0, 620.0);
-
 struct CanvasWindow {
-    bevy: Option<EmbeddedBevy>,
-    shared: Rc<ViewportShared>,
+    viewport: Option<bevy_viewport::Viewport>,
     git: Option<GitLog>,
     selected: Option<String>,
     pan: Point<Pixels>,
@@ -217,26 +176,9 @@ impl CanvasWindow {
 
 impl Render for CanvasWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Resize bevy's render target to the card's painted size from the
-        // previous frame (one frame lag; card sizes only change with the
-        // canvas zoom or the window size).
-        if let Some(bounds) = self.shared.painted_bounds.get() {
-            let scale = window.scale_factor();
-            let w = (bounds.size.width.as_f32() * scale).floor().max(1.0) as u32;
-            let h = (bounds.size.height.as_f32() * scale).floor().max(1.0) as u32;
-            if let Some(bevy) = &mut self.bevy {
-                bevy.resize(UVec2::new(w, h));
-            }
-        }
-        // Drive bevy and stash the newest frame for the element to paint.
-        if let Some(bevy) = &mut self.bevy {
-            if let Some(view) = bevy.update() {
-                *self.shared.view.borrow_mut() = Some((view, bevy.target_size()));
-            }
-        }
-        // The scene is animated: keep painting every frame.
+        // The viewport element pumps bevy on paint; keep frames coming so
+        // the scene animates and clicks repaint.
         window.request_animation_frame();
-
         let bevy_screen_bounds = self.card_bounds(BEVY_CARD);
 
         let mut root = div()
@@ -246,9 +188,9 @@ impl Render for CanvasWindow {
             .bg(rgb(0x11111b))
             // Scroll: ctrl+zoom around cursor, plain scroll pans — except
             // over the bevy card, where plain scroll zooms the camera (the
-            // element's own listener handles that).
+            // viewport element's own handler does that).
             .on_scroll_wheel(cx.listener(
-                move |this: &mut Self, event: &ScrollWheelEvent, _, cx| {
+                move |this: &mut Self, event: &gpui::ScrollWheelEvent, _, cx| {
                     let delta = event.delta.pixel_delta(px(20.0));
                     if event.modifiers.control {
                         let old_zoom = this.zoom;
@@ -258,7 +200,7 @@ impl Render for CanvasWindow {
                         let canvas_point = (cursor - this.pan) / old_zoom;
                         this.pan = cursor - canvas_point * this.zoom;
                     } else if bevy_screen_bounds.contains(&event.position) {
-                        return; // camera zoom, handled by the element
+                        return; // camera zoom, handled by the viewport
                     } else {
                         this.pan = this.pan + delta;
                     }
@@ -266,60 +208,80 @@ impl Render for CanvasWindow {
                 },
             ));
 
-        // Git history cards: commit list on the left of the diff pane.
-        if let Some(log) = self.git.as_ref() {
+        // Bevy viewport card.
+        if let Some(viewport) = self.viewport.as_ref() {
+            let bounds = self.card_bounds(BEVY_CARD);
+            root = root.child(
+                div()
+                    .absolute()
+                    .left(bounds.origin.x)
+                    .top(bounds.origin.y)
+                    .w(bounds.size.width)
+                    .h(bounds.size.height)
+                    .rounded_md()
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(rgb(0x45475a))
+                    .bg(rgb(0x1a1a28))
+                    .child(viewport.element()),
+            );
+        }
+
+        // Git history cards.
+        if self.git.is_some() {
             let list_bounds = self.card_bounds(COMMITS_CARD);
             let diff_bounds = self.card_bounds(DIFF_CARD);
-            let screen_bounds = (list_bounds, diff_bounds);
 
-            // Commit list card.
+            // Commit list: click selects.
             let mut items = Vec::new();
-            for c in &log.commits {
-                let selected = self.selected.as_deref() == Some(c.id.as_str());
-                let id = c.id.clone();
-                items.push(
-                    div()
-                        .id(SharedString::from(format!("commit-{}", c.id)))
-                        .flex()
-                        .flex_col()
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
-                        .cursor_pointer()
-                        .bg(if selected {
-                            rgb(0x45475a)
-                        } else {
-                            rgb(0x1e1e2e)
-                        })
-                        .hover(move |style| {
-                            if selected {
-                                style
+            if let Some(log) = self.git.as_ref() {
+                for commit in &log.commits {
+                    let selected = self.selected.as_deref() == Some(commit.id.as_str());
+                    let id = commit.id.clone();
+                    items.push(
+                        div()
+                            .id(SharedString::from(format!("commit-{}", commit.id)))
+                            .flex()
+                            .flex_col()
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .bg(if selected {
+                                rgb(0x45475a)
                             } else {
-                                style.bg(rgb(0x313244))
-                            }
-                        })
-                        .on_click({
-                            let id = id.clone();
-                            cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
-                                this.selected = Some(id.clone());
-                                cx.notify();
+                                rgb(0x1e1e2e)
                             })
-                        })
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(0x89b4fa))
-                                .child(c.short.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(0xcdd6f4))
-                                .child(c.subject.clone()),
-                        ),
-                );
+                            .hover(move |style| {
+                                if selected {
+                                    style
+                                } else {
+                                    style.bg(rgb(0x313244))
+                                }
+                            })
+                            .on_click({
+                                let id = id.clone();
+                                cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
+                                    this.selected = Some(id.clone());
+                                    cx.notify();
+                                })
+                            })
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(0x89b4fa))
+                                    .child(commit.short.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(0xcdd6f4))
+                                    .child(commit.subject.clone()),
+                            ),
+                    );
+                }
             }
-            let _ = screen_bounds;
+
             root = root
                 .child(
                     div()
@@ -337,13 +299,22 @@ impl Render for CanvasWindow {
                         .overflow_hidden()
                         .child(
                             div().p_2().child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(0xa6adc8))
-                                    .child(format!("commits ({})", log.commits.len())),
+                                div().text_xs().text_color(rgb(0xa6adc8)).child(
+                                    self.git.as_ref().map_or_else(
+                                        || "commits".to_string(),
+                                        |log| format!("commits ({})", log.commits.len()),
+                                    ),
+                                ),
                             ),
                         )
-                        .child(div().id("commit-list").flex_1().min_h_0().overflow_y_scroll().children(items)),
+                        .child(
+                            div()
+                                .id("commit-list")
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .children(items),
+                        ),
                 )
                 // Diff card for the selected commit.
                 .child({
@@ -354,21 +325,12 @@ impl Render for CanvasWindow {
                         .and_then(|(log, selected)| log.diff(&selected).cloned());
                     let (header, files) = match diff_view {
                         Some(diff) => (
-                            format!(
-                                "{} · {} · {}",
-                                diff.short, diff.subject, diff.author
-                            ),
+                            format!("{} · {} · {}", diff.short, diff.subject, diff.author),
                             diff.files,
                         ),
                         None => ("select a commit".into(), Vec::new()),
                     };
-                    let mut content = div()
-                        .id("diff-content")
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .p_2()
-                        .overflow_y_scroll();
+                    let mut content = div().id("diff-content").flex().flex_col().gap_2().p_2();
                     for file in files {
                         content = content.child(
                             div()
@@ -427,12 +389,11 @@ impl Render for CanvasWindow {
                         )
                         .child(
                             div()
+                                .id("diff-scroll")
                                 .flex_1()
                                 .min_h_0()
-                                .flex()
-                                .flex_col()
-                                .overflow_hidden()
-                                .child(content.flex_1().min_h_0()),
+                                .overflow_y_scroll()
+                                .child(content),
                         )
                 });
         }
@@ -448,313 +409,28 @@ impl Render for CanvasWindow {
                 .bg(rgb(0x313244))
                 .text_xs()
                 .text_color(rgb(0xcdd6f4))
-                .child(format!(
-                    "zoom {:.2} · scroll: pan · ctrl+scroll: zoom · drag card: orbit · scroll card: camera",
-                    self.zoom
-                )),
+                .child(
+                    "zoom {:.2} · scroll: pan · ctrl+scroll: zoom · drag bevy card: orbit"
+                        .to_string(),
+                ),
         )
     }
 }
 
 // ---------------------------------------------------------------------------
-// BevySurface: a custom element that paints the bevy frame and handles input
+// bevy scene and camera (app-side; registered via Viewport::new configure)
 // ---------------------------------------------------------------------------
 
-struct BevySurface {
-    shared: Rc<ViewportShared>,
-    style: StyleRefinement,
+/// Camera orbit, shared between the input handler and the camera system.
+#[derive(Clone, Copy, Default)]
+struct OrbitState {
+    yaw: f32,
+    pitch: f32,
+    distance: f32,
 }
 
-impl BevySurface {
-    fn source(view: wgpu::TextureView, size: UVec2) -> SurfaceSource {
-        SurfaceSource::Texture {
-            texture_view: view,
-            texture_format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            texture_size: Size {
-                width: DevicePixels::from(size.x as i32),
-                height: DevicePixels::from(size.y as i32),
-            },
-        }
-    }
-}
-
-impl Element for BevySurface {
-    type RequestLayoutState = ();
-    type PrepaintState = Hitbox;
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _global_id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, Self::RequestLayoutState) {
-        let mut style = Style::default();
-        style.refine(&self.style);
-        let layout_id = window.request_layout(style, [], cx);
-        (layout_id, ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _global_id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        _cx: &mut App,
-    ) -> Self::PrepaintState {
-        window.insert_hitbox(bounds, HitboxBehavior::BlockMouse)
-    }
-
-    fn paint(
-        &mut self,
-        _global_id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        hitbox: &mut Self::PrepaintState,
-        window: &mut Window,
-        _cx: &mut App,
-    ) {
-        self.shared.painted_bounds.set(Some(bounds));
-
-        // Cursor: grabbing while orbiting, open hand while hovering.
-        if self.shared.dragging.get() {
-            window.set_cursor_style(CursorStyle::ClosedHand, hitbox);
-        } else if hitbox.is_hovered(window) {
-            window.set_cursor_style(CursorStyle::OpenHand, hitbox);
-        }
-
-        let shared = self.shared.clone();
-        let down_hitbox = hitbox.clone();
-        window.on_mouse_event(
-            move |event: &MouseDownEvent, phase, window, _: &mut App| {
-                if phase != DispatchPhase::Bubble
-                    || event.button != MouseButton::Left
-                    || !down_hitbox.is_hovered(window)
-                {
-                    return;
-                }
-                shared.dragging.set(true);
-                shared.last_pos.set(Some(event.position));
-            },
-        );
-
-        let shared = self.shared.clone();
-        window.on_mouse_event(
-            move |event: &MouseMoveEvent, phase, _: &mut Window, _: &mut App| {
-                if phase != DispatchPhase::Capture || !shared.dragging.get() {
-                    return;
-                }
-                if let Some(last) = shared.last_pos.get() {
-                    let dx = (event.position.x - last.x).as_f32();
-                    let dy = (event.position.y - last.y).as_f32();
-                    let mut orbit = shared.orbit();
-                    orbit.yaw -= dx * 0.01;
-                    orbit.pitch = (orbit.pitch + dy * 0.01).clamp(-1.45, 1.45);
-                }
-                shared.last_pos.set(Some(event.position));
-            },
-        );
-
-        let shared = self.shared.clone();
-        window.on_mouse_event(
-            move |_event: &MouseUpEvent, phase, _: &mut Window, _: &mut App| {
-                if phase != DispatchPhase::Capture {
-                    return;
-                }
-                shared.dragging.set(false);
-                shared.last_pos.set(None);
-            },
-        );
-
-        let shared = self.shared.clone();
-        let scroll_hitbox = hitbox.clone();
-        window.on_mouse_event(
-            move |event: &ScrollWheelEvent, phase, window, _: &mut App| {
-                if phase != DispatchPhase::Bubble || !scroll_hitbox.is_hovered(window) {
-                    return;
-                }
-                let delta = event.delta.pixel_delta(px(20.0));
-                let mut orbit = shared.orbit();
-                let factor = (-delta.y.as_f32() / 300.0).exp();
-                orbit.distance = (orbit.distance * factor).clamp(1.5, 30.0);
-            },
-        );
-
-        // Paint the current bevy frame into this element's bounds.
-        if let Some((view, texture_size)) = self.shared.view.borrow().clone() {
-            window.paint_surface(bounds, Self::source(view, texture_size));
-        }
-    }
-}
-
-impl IntoElement for BevySurface {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
-impl Styled for BevySurface {
-    fn style(&mut self) -> &mut StyleRefinement {
-        &mut self.style
-    }
-}
-
-// ---------------------------------------------------------------------------
-// bevy side: headless app on the shared device
-// ---------------------------------------------------------------------------
-
-struct EmbeddedBevy {
-    app: BevyApp,
-    target: TargetHandle,
-    size: UVec2,
-}
-
-/// The offscreen image the viewport camera renders into.
-#[derive(Resource, Clone)]
-struct TargetHandle(Handle<Image>);
-
-/// Camera orbit, shared with the gpui element.
 #[derive(Resource, Clone)]
 struct SharedOrbit(Arc<Mutex<OrbitState>>);
-
-impl EmbeddedBevy {
-    /// Builds a headless bevy app that renders with gpui's device.
-    pub fn new(
-        device: Arc<wgpu::Device>,
-        queue: Arc<wgpu::Queue>,
-        adapter_info: wgpu::AdapterInfo,
-        adapter: wgpu::Adapter,
-        instance: wgpu::Instance,
-        orbit: Arc<Mutex<OrbitState>>,
-    ) -> Self {
-        let mut app = BevyApp::new();
-        app.add_plugins(
-            DefaultPlugins
-                .set(WindowPlugin {
-                    primary_window: None,
-                    exit_condition: ExitCondition::DontExit,
-                    ..default()
-                })
-                .set(RenderPlugin {
-                    // bevy's RenderDevice holds an owned wgpu::Device; wgpu 29
-                    // handle types are cheap internal Arc clones, so this
-                    // shares the same underlying device.
-                    render_creation: RenderCreation::manual(
-                        RenderDevice::from((*device).clone()),
-                        RenderQueue(Arc::new(WgpuWrapper::new((*queue).clone()))),
-                        RenderAdapterInfo(WgpuWrapper::new(adapter_info)),
-                        RenderAdapter(Arc::new(WgpuWrapper::new(adapter))),
-                        RenderInstance(Arc::new(WgpuWrapper::new(instance))),
-                    ),
-                    // r600: async pipeline compilation deadlocks the GLES
-                    // backend's device lock.
-                    synchronous_pipeline_compilation: true,
-                    ..default()
-                })
-                .disable::<WinitPlugin>()
-                .disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>()
-                // env_logger owns the global logger; bevy's LogPlugin would
-                // fail to install.
-                .disable::<bevy::log::LogPlugin>(),
-        );
-
-        // r600 GLSL rejects textureGatherOffset on shadow samplers, so SSAO
-        // pipelines fail to compile on this GPU. SSAO is cosmetic; ignore
-        // its errors and keep rendering. Quit on anything else (default).
-        app.insert_resource(bevy::render::error_handler::RenderErrorHandler(
-            |error, main_world, _| {
-                if error.description.contains("ssao_") {
-                    bevy::render::error_handler::RenderErrorPolicy::Ignore
-                } else {
-                    main_world.write_message(AppExit::error());
-                    bevy::render::error_handler::RenderErrorPolicy::StopRendering
-                }
-            },
-        ));
-
-        app.insert_resource(SharedOrbit(orbit));
-        app.add_systems(Startup, setup_scene);
-        app.add_systems(PostUpdate, attach_target_to_camera);
-        app.add_systems(Update, (spin_cube, orbit_camera));
-
-        // What `App::run` normally does before the first update.
-        while app.plugins_state() == PluginsState::Adding {
-            bevy::tasks::tick_global_task_pools_on_main_thread();
-        }
-        app.finish();
-        app.cleanup();
-
-        let (target, size) = create_target(app.world_mut());
-        Self { app, target, size }
-    }
-
-    /// The render target's current size.
-    pub fn target_size(&self) -> UVec2 {
-        self.size
-    }
-
-    /// Resizes the offscreen image; bevy recreates the GPU texture on the
-    /// next update.
-    pub fn resize(&mut self, size: UVec2) {
-        let size = size.max(UVec2::ONE);
-        if size == self.size {
-            return;
-        }
-        let mut images = self.app.world_mut().resource_mut::<Assets<Image>>();
-        let mut image = images.get_mut(&self.target.0).expect("target image exists");
-        image.resize(Extent3d {
-            width: size.x,
-            height: size.y,
-            depth_or_array_layers: 1,
-        });
-        self.size = size;
-    }
-
-    /// Runs one bevy frame and returns the render target's texture view.
-    pub fn update(&mut self) -> Option<wgpu::TextureView> {
-        self.app.update();
-        let render_app = self.app.get_sub_app(RenderApp)?;
-        let gpu_image = render_app
-            .world()
-            .get_resource::<RenderAssets<GpuImage>>()?
-            .get(self.target.0.id())?;
-        // Clone the wgpu view: valid on the shared device, sampled by gpui's
-        // surface_rgba pipeline. Bevy recreates it when the image resizes;
-        // the caller refreshes the view every frame, so no staleness.
-        Some((*gpu_image.texture_view).clone())
-    }
-}
-
-fn create_target(world: &mut World) -> (TargetHandle, UVec2) {
-    let mut image = Image::new_target_texture(
-        VIEWPORT_SIZE.x,
-        VIEWPORT_SIZE.y,
-        // Sampled as-is by gpui's shader: sRGB-encoded bytes pass through
-        // unchanged (the surface_rgba pipeline does no color conversion).
-        TextureFormat::Rgba8UnormSrgb,
-        None,
-    );
-    // new_target_texture already sets TEXTURE_BINDING | COPY_DST |
-    // RENDER_ATTACHMENT; make sure sampling stays available.
-    image.texture_descriptor.usage |= TextureUsages::TEXTURE_BINDING;
-    let handle = world.resource_mut::<Assets<Image>>().add(image);
-    let target = TargetHandle(handle);
-    world.insert_resource(target.clone());
-    (target, VIEWPORT_SIZE)
-}
 
 fn setup_scene(
     mut commands: Commands,
@@ -794,7 +470,6 @@ fn spin_cube(time: Res<Time>, mut cubes: Query<&mut Transform, With<SpinningCube
     }
 }
 
-/// Position the camera from the shared orbit state.
 fn orbit_camera(orbit: Res<SharedOrbit>, mut cameras: Query<&mut Transform, With<Camera3d>>) {
     let orbit = orbit.0.lock().unwrap();
     let (sy, cy) = orbit.yaw.sin_cos();
@@ -802,21 +477,5 @@ fn orbit_camera(orbit: Res<SharedOrbit>, mut cameras: Query<&mut Transform, With
     let position = Vec3::new(cp * sy, sp, cp * cy) * orbit.distance;
     for mut transform in &mut cameras {
         *transform = Transform::from_translation(position).looking_at(Vec3::ZERO, Vec3::Y);
-    }
-}
-
-/// Attach the offscreen image as the viewport camera's render target.
-fn attach_target_to_camera(
-    mut commands: Commands,
-    target: Option<Res<TargetHandle>>,
-    cameras: Query<(Entity, &Camera), Added<Camera3d>>,
-) {
-    let Some(target) = target else { return };
-    for (entity, camera) in &cameras {
-        if camera.is_active {
-            commands
-                .entity(entity)
-                .insert(RenderTarget::Image(target.0.clone().into()));
-        }
     }
 }

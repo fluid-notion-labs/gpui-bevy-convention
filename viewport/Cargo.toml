@@ -1,0 +1,20 @@
+[package]
+name = "bevy-viewport"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+anyhow = "1"
+bevy = { version = "0.19.1", default-features = false, features = [
+    "2d",
+    "3d",
+    "ui",
+    "bevy_asset",
+    "bevy_winit",
+    "multi_threaded",
+    "tonemapping_luts",
+    "x11",
+    "wayland",
+] }
+gpui = { package = "gpui-unofficial", path = "../../../vendor/gpui-unofficial/crates/gpui", features = ["wgpu"] }
+gpui_wgpu = { package = "gpui-wgpu-gpui-unofficial", path = "../../../vendor/gpui-unofficial/crates/gpui_wgpu" }

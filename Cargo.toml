@@ -14,7 +14,11 @@ edition = "2021"
 # The patch stanza pins the vendored fork closure, same as vendor/gpui-kit
 # does (patches don't propagate through path dependencies).
 
+[workspace]
+members = ["viewport"]
+
 [dependencies]
+bevy-viewport = { path = "viewport" }
 bevy = { version = "0.19.1", default-features = false, features = [
     "2d",
     "3d",

@@ -714,9 +714,20 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bevy",
+ "bevy-viewport",
  "env_logger",
  "git2",
  "gpui-linux-gpui-unofficial",
+ "gpui-unofficial",
+ "gpui-wgpu-gpui-unofficial",
+]
+
+[[package]]
+name = "bevy-viewport"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bevy",
  "gpui-unofficial",
  "gpui-wgpu-gpui-unofficial",
 ]

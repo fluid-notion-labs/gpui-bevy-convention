@@ -28,7 +28,8 @@ use git::GitLog;
 use gpui::uniform_list;
 
 /// Card layout in canvas space: x, y, w, h.
-const BEVY_CARD: (f32, f32, f32, f32) = (40.0, 60.0, 360.0, 280.0);
+const BEVY_CARD: (f32, f32, f32, f32) = (40.0, 40.0, 380.0, 300.0);
+const DIFF_CARD: (f32, f32, f32, f32) = (460.0, 40.0, 760.0, 660.0);
 /// Sidebar width for the commit list.
 const SIDEBAR_WIDTH: f32 = 280.0;
 
@@ -242,6 +243,7 @@ impl Render for CanvasWindow {
         // the scene animates and clicks repaint.
         window.request_animation_frame();
         let bevy_screen_bounds = self.card_bounds(BEVY_CARD);
+        let diff_screen_bounds = self.card_bounds(DIFF_CARD);
 
         let rows = self.diff_rows();
         let commits = self.commits.clone();
@@ -344,6 +346,8 @@ impl Render for CanvasWindow {
                         this.pan = cursor - canvas_point * this.zoom;
                     } else if bevy_screen_bounds.contains(&event.position) {
                         return; // camera zoom, handled by the viewport
+                    } else if diff_screen_bounds.contains(&event.position) {
+                        return; // diff list scrolls itself
                     } else {
                         this.pan = this.pan + delta;
                     }
@@ -372,7 +376,7 @@ impl Render for CanvasWindow {
 
         // HUD.
         let frame_ms = self.viewport.as_ref().map_or(0.0, |v| v.last_update_ms());
-        let canvas = canvas.child(
+        let mut canvas = canvas.child(
             div()
                 .absolute()
                 .top_2()
@@ -391,79 +395,98 @@ impl Render for CanvasWindow {
                 )),
         );
 
-        // --- right: diff pane (docked, virtualized, all files) ---
-        let diff_pane = div()
-            .w(px(DIFF_PANE_WIDTH))
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(0x181825))
-            .border_l_1()
-            .border_color(rgb(0x313244))
-            .child({
-                let header = self
-                    .git
-                    .as_ref()
-                    .zip(self.selected.as_ref())
-                    .and_then(|(log, id)| {
-                        log.commits
-                            .iter()
-                            .find(|c| &c.id == id)
-                            .map(|c| format!("{} · {}", c.short, c.subject))
-                    })
-                    .unwrap_or_else(|| "select a commit".into());
+        // --- diff pane as a card on the canvas (docked feel, but it
+        // pans/zooms with the canvas like any other card) ---
+        if self.selected.is_some() {
+            let bounds = self.card_bounds(DIFF_CARD);
+            canvas = canvas.child(
                 div()
-                    .px_2()
-                    .py_2()
-                    .text_xs()
-                    .text_color(rgb(0xa6adc8))
-                    .child(header)
-            })
-            .child(
-                uniform_list("diff-rows", row_count, {
-                    let rows = rows.clone();
-                    move |range, _, _| {
-                        range
-                            .map(|i| match &rows[i] {
-                                DiffRow::Header { path, added, removed } => div()
-                                    .h(px(ROW_HEIGHT))
-                                    .w_full()
-                                    .px_2()
-                                    .flex()
-                                    .items_center()
-                                    .border_t_1()
-                                    .border_color(rgb(0x313244))
-                                    .text_xs()
-                                    .text_color(rgb(0xf9e2af))
-                                    .child(format!("{path}  +{added} −{removed}")),
-                                DiffRow::Line { added, text } => div()
-                                    .h(px(ROW_HEIGHT))
-                                    .w_full()
-                                    .px_2()
-                                    .flex()
-                                    .items_center()
-                                    .text_xs()
-                                    .text_color(if *added {
-                                        rgb(0xa6e3a1)
-                                    } else {
-                                        rgb(0xf38ba8)
-                                    })
-                                    .child(format!("{} {text}", if *added { "+" } else { "-" })),
-                                DiffRow::Truncated => div()
-                                    .h(px(ROW_HEIGHT))
-                                    .w_full()
-                                    .px_2()
-                                    .flex()
-                                    .items_center()
-                                    .text_xs()
-                                    .text_color(rgb(0x6c7086))
-                                    .child("…"),
+                    .absolute()
+                    .left(bounds.origin.x)
+                    .top(bounds.origin.y)
+                    .w(bounds.size.width)
+                    .h(bounds.size.height)
+                    .flex()
+                    .flex_col()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(0x313244))
+                    .bg(rgb(0x181825))
+                    .overflow_hidden()
+                    .child({
+                        let header = self
+                            .git
+                            .as_ref()
+                            .zip(self.selected.as_ref())
+                            .and_then(|(log, id)| {
+                                log.commits
+                                    .iter()
+                                    .find(|c| &c.id == id)
+                                    .map(|c| format!("{} · {}", c.short, c.subject))
                             })
-                            .collect()
-                    }
-                })
-                .flex_1(),
+                            .unwrap_or_else(|| "select a commit".into());
+                        div()
+                            .px_2()
+                            .py_2()
+                            .text_xs()
+                            .text_color(rgb(0xa6adc8))
+                            .child(header)
+                    })
+                    .child(
+                        uniform_list("diff-rows", row_count, {
+                            let rows = rows.clone();
+                            move |range, _, _| {
+                                range
+                                    .map(|i| match &rows[i] {
+                                        DiffRow::Header { path, added, removed } => div()
+                                            .h(px(ROW_HEIGHT))
+                                            .w_full()
+                                            .px_2()
+                                            .flex()
+                                            .items_center()
+                                            .border_t_1()
+                                            .border_color(rgb(0x313244))
+                                            .text_xs()
+                                            .line_height(px(ROW_HEIGHT))
+                                            .text_color(rgb(0xf9e2af))
+                                            .truncate()
+                                            .child(format!("{path}  +{added} −{removed}")),
+                                        DiffRow::Line { added, text } => div()
+                                            .h(px(ROW_HEIGHT))
+                                            .w_full()
+                                            .px_2()
+                                            .flex()
+                                            .items_center()
+                                            .text_xs()
+                                            .line_height(px(ROW_HEIGHT))
+                                            .text_color(if *added {
+                                                rgb(0xa6e3a1)
+                                            } else {
+                                                rgb(0xf38ba8)
+                                            })
+                                            .truncate()
+                                            .child(format!(
+                                                "{} {text}",
+                                                if *added { "+" } else { "-" }
+                                            )),
+                                        DiffRow::Truncated => div()
+                                            .h(px(ROW_HEIGHT))
+                                            .w_full()
+                                            .px_2()
+                                            .flex()
+                                            .items_center()
+                                            .text_xs()
+                                            .line_height(px(ROW_HEIGHT))
+                                            .text_color(rgb(0x6c7086))
+                                            .child("…"),
+                                    })
+                                    .collect()
+                            }
+                        })
+                        .flex_1(),
+                    ),
             );
+        }
 
         div()
             .id("root")
@@ -473,7 +496,6 @@ impl Render for CanvasWindow {
             .bg(rgb(0x11111b))
             .child(sidebar)
             .child(canvas)
-            .child(diff_pane)
     }
 }
 

@@ -25,7 +25,7 @@ use gpui::{
     TextureWindowOptions, Window, WindowBounds, WindowDecorations,
     WindowHandle, WindowOptions,
 };
-use gpui_component::{TitleBar, theme};
+use gpui_component::{Icon, IconName, TitleBar, theme};
 use gpui_wgpu::{GpuContext, GpuContextConfig, wgpu};
 
 mod git;
@@ -96,6 +96,8 @@ fn main() {
                         hover: None,
                         focused: None,
                         dragging: None,
+                        maximized: None,
+                        overlay_rects: Vec::new(),
                     };
                     if let Some(id) = this.selected.clone() {
                         this.load_commit(&id, cx);
@@ -257,6 +259,12 @@ struct CanvasWindow {
     focused: Option<usize>,
     /// Active middle-button drag: pointer position and pan at drag start.
     dragging: Option<(Point<Pixels>, Point<Pixels>)>,
+    /// Maximised pane: index plus the pan/zoom to restore to when toggled
+    /// off. Cleared when the pane is closed or the commit changes.
+    maximized: Option<(usize, Point<Pixels>, f32)>,
+    /// Screen-space rects of the per-pane overlay buttons, rebuilt each
+    /// render; mouse events inside them are not forwarded to the panes.
+    overlay_rects: Vec<Bounds<Pixels>>,
 }
 
 impl CanvasWindow {
@@ -270,6 +278,7 @@ impl CanvasWindow {
         self.panels.clear();
         self.hover = None;
         self.focused = None;
+        self.maximized = None;
         let diff = self.git.as_mut().and_then(|log| log.diff(id).cloned());
         self.panels = diff.map_or_else(Vec::new, |diff| {
             let mut panels = Vec::new();
@@ -297,6 +306,49 @@ impl CanvasWindow {
             panels
         });
         self.layout();
+    }
+
+    /// Union of all panel rects, in canvas space.
+    fn content_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.panels.iter().fold(None, |acc, panel| {
+            let bounds = Bounds {
+                origin: panel.origin,
+                size: panel.size,
+            };
+            Some(match acc {
+                None => bounds,
+                Some(acc) => acc.union(&bounds),
+            })
+        })
+    }
+
+    /// Keeps at least a strip of the panel grid inside the viewport, so
+    /// panning and zooming can never lose the content entirely.
+    fn clamp_pan(&mut self, viewport: Size<Pixels>) {
+        let Some(content) = self.content_bounds() else {
+            return;
+        };
+        let strip = px(80.0);
+        let vis_left = px(SIDEBAR_WIDTH) + strip;
+        let vis_right = viewport.width - strip;
+        let vis_top = strip;
+        let vis_bottom = viewport.height - strip;
+        let left = self.pan.x + content.left() * self.zoom;
+        let right = self.pan.x + content.right() * self.zoom;
+        let top = self.pan.y + content.top() * self.zoom;
+        let bottom = self.pan.y + content.bottom() * self.zoom;
+        if right < vis_left {
+            self.pan.x += vis_left - right;
+        }
+        if left > vis_right {
+            self.pan.x -= left - vis_right;
+        }
+        if bottom < vis_top {
+            self.pan.y += vis_top - bottom;
+        }
+        if top > vis_bottom {
+            self.pan.y -= top - vis_bottom;
+        }
     }
 
     /// Grid layout: fixed columns, row height from the tallest panel.
@@ -412,6 +464,56 @@ impl CanvasWindow {
         changed
     }
 
+    /// Closes a pane for good: removes its slot and reflows the grid.
+    /// Re-selecting the commit in the sidebar restores all panes.
+    fn close_pane(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.close_panel(index, cx);
+        self.hover = None;
+        self.focused = None;
+        self.maximized = self.maximized.and_then(|(i, pan, zoom)| match i.cmp(&index) {
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some((i - 1, pan, zoom)),
+            std::cmp::Ordering::Less => Some((i, pan, zoom)),
+        });
+        self.panels.remove(index);
+        self.layout();
+    }
+
+    /// Maximise/restore: fit the pane to the viewport and center it;
+    /// toggling again returns to the previous pan/zoom.
+    fn toggle_maximize(&mut self, index: usize, viewport: Size<Pixels>) {
+        if let Some((i, pan, zoom)) = self.maximized.take() {
+            if i == index {
+                self.pan = pan;
+                self.zoom = zoom;
+                return;
+            }
+        }
+        let margin = px(60.0);
+        let available_w = viewport.width - px(SIDEBAR_WIDTH) - margin * 2.0;
+        let available_h = viewport.height - margin * 2.0;
+        let bounds = Bounds {
+            origin: self.panels[index].origin,
+            size: self.panels[index].size,
+        };
+        let fit = (available_w / bounds.size.width)
+            .min(available_h / bounds.size.height)
+            .max(0.05)
+            .min(8.0);
+        // Center the pane in the area right of the sidebar.
+        let view_center = point(
+            (px(SIDEBAR_WIDTH) + viewport.width) / 2.0,
+            viewport.height / 2.0,
+        );
+        let pane_center = point(
+            bounds.origin.x + bounds.size.width / 2.0,
+            bounds.origin.y + bounds.size.height / 2.0,
+        );
+        self.maximized = Some((index, self.pan, self.zoom));
+        self.zoom = fit;
+        self.pan = view_center - pane_center * fit;
+    }
+
     fn close_panel(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(handle) = self.panels[index].window.take() {
             let handle: AnyWindowHandle = handle.into();
@@ -476,13 +578,14 @@ impl CanvasWindow {
 
         window.on_mouse_event({
             let this = this.clone();
-            move |event: &MouseMoveEvent, phase, _window, cx| {
+            move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble {
                     return;
                 }
                 this.update(cx, |this, cx| {
                     if let Some((start, start_pan)) = this.dragging {
                         this.pan = start_pan + (event.position - start);
+                        this.clamp_pan(window.viewport_size());
                         cx.notify();
                         return;
                     }
@@ -521,6 +624,11 @@ impl CanvasWindow {
                 this.update(cx, |this, cx| {
                     if event.button == MouseButton::Middle {
                         this.dragging = Some((event.position, this.pan));
+                        return;
+                    }
+                    // Overlay buttons (close/maximise) handle their own clicks;
+                    // don't forward those to the pane underneath.
+                    if this.overlay_rects.iter().any(|b| b.contains(&event.position)) {
                         return;
                     }
                     let hit = this.panel_at(canvas_origin, event.position);
@@ -563,7 +671,7 @@ impl CanvasWindow {
 
         // Plain scroll zooms, anchored at the cursor; panning is middle-drag.
         window.on_mouse_event({
-            move |event: &ScrollWheelEvent, phase, _window, cx| {
+            move |event: &ScrollWheelEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble {
                     return;
                 }
@@ -574,6 +682,7 @@ impl CanvasWindow {
                     let cursor = event.position - canvas_origin;
                     let canvas_point = (cursor - this.pan) / old_zoom;
                     this.pan = cursor - canvas_point * this.zoom;
+                    this.clamp_pan(window.viewport_size());
                     cx.notify();
                 })
                 .ok();
@@ -726,6 +835,99 @@ impl Render for CanvasWindow {
                     .child(info)
             }));
 
+        // --- per-pane overlay buttons: close + maximise/restore ---
+        // Host-drawn so they can act on the canvas; their rects are kept
+        // for the input handlers to skip forwarding to the panes.
+        let viewport = window.viewport_size();
+        let viewport_bounds = Bounds {
+            origin: point(px(0.0), px(0.0)),
+            size: viewport,
+        };
+        self.overlay_rects.clear();
+        let btn = px(18.0);
+        let btn_gap = px(2.0);
+        let btn_pad = px(5.0);
+        let mut overlays = div().absolute().inset_0();
+        for index in 0..self.panels.len() {
+            if self.panels[index].window.is_none() {
+                continue;
+            }
+            let bounds = self.panel_bounds(index, Point::default());
+            if !bounds.intersects(&viewport_bounds) {
+                continue;
+            }
+            let close_x = bounds.right() - btn_pad - btn;
+            let max_x = close_x - btn_gap - btn;
+            let y = bounds.top() + btn_pad;
+            self.overlay_rects.push(Bounds {
+                origin: point(max_x, y),
+                size: size(btn * 2.0 + btn_gap, btn),
+            });
+            let maximized = self.maximized.is_some_and(|(i, _, _)| i == index);
+            overlays = overlays
+                .child(
+                    div()
+                        .id(SharedString::from(format!("pane-close-{index}")))
+                        .absolute()
+                        .left(close_x)
+                        .top(y)
+                        .size(btn)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_sm()
+                        .bg(rgb(0x1e1e2e))
+                        .border_1()
+                        .border_color(rgb(0x313244))
+                        .text_color(rgb(0xa6adc8))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(0x45475a)).text_color(rgb(0xcdd6f4)))
+                        .child(Icon::new(IconName::Close))
+                        .on_click({
+                            let view = view.clone();
+                            move |_, _, cx: &mut App| {
+                                view.update(cx, |this, cx| {
+                                    this.close_pane(index, cx);
+                                    cx.notify();
+                                });
+                            }
+                        }),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("pane-max-{index}")))
+                        .absolute()
+                        .left(max_x)
+                        .top(y)
+                        .size(btn)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_sm()
+                        .bg(rgb(0x1e1e2e))
+                        .border_1()
+                        .border_color(rgb(0x313244))
+                        .text_color(rgb(0xa6adc8))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(0x45475a)).text_color(rgb(0xcdd6f4)))
+                        .child(Icon::new(if maximized {
+                            IconName::WindowRestore
+                        } else {
+                            IconName::Maximize
+                        }))
+                        .on_click({
+                            let view = view.clone();
+                            move |_, window, cx: &mut App| {
+                                let viewport = window.viewport_size();
+                                view.update(cx, |this, cx| {
+                                    this.toggle_maximize(index, viewport);
+                                    cx.notify();
+                                });
+                            }
+                        }),
+                );
+        }
+
         // --- the infinite canvas: texture windows composited by paint ---
         // The canvas spans the whole window; the sidebar floats above it.
         let canvas_view = canvas(
@@ -747,6 +949,7 @@ impl Render for CanvasWindow {
             .bg(rgb(0x11111b))
             .child(canvas_view)
             .child(sidebar)
+            .child(overlays)
             .child(chips)
             .when(total == 0, |root| {
                 root.child(

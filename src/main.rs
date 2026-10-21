@@ -13,10 +13,10 @@ use std::sync::Arc;
 
 use git::{CommitSummary, GitLog};
 use gpui::{
-    div, prelude::*, px, size, App, Application, Bounds, ClickEvent, Context, DispatchPhase,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-    Pixels, Point, Render, ScrollWheelEvent, SharedString, Styled, Window, WindowBounds,
-    WindowOptions, rgb, uniform_list,
+    div, prelude::*, px, size, App, Application, Bounds, ClickEvent, Context, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+    Render, ScrollWheelEvent, SharedString, Styled, Window, WindowBounds, WindowOptions, rgb,
+    uniform_list,
 };
 use gpui_wgpu::{GpuContext, GpuContextConfig, wgpu};
 
@@ -195,25 +195,7 @@ impl CanvasWindow {
 // ---------------------------------------------------------------------------
 
 impl Render for CanvasWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Middle-button drag pans the canvas from anywhere — over panels
-        // and empty space alike. Move is a global listener; down/up are
-        // bound on the canvas div below.
-        window.on_mouse_event({
-            let view = cx.entity();
-            move |event: &MouseMoveEvent, phase: DispatchPhase, _: &mut Window, cx: &mut App| {
-                if phase != DispatchPhase::Capture {
-                    return;
-                }
-                view.update(cx, |this, cx| {
-                    if let Some((start, pan)) = this.pan_drag {
-                        this.pan = pan + (event.position - start);
-                        cx.notify();
-                    }
-                });
-            }
-        });
-
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panels = self.panels();
         let commits = self.commits.clone();
         let selected = self.selected.clone();
@@ -333,6 +315,14 @@ impl Render for CanvasWindow {
                     });
                 }
             })
+            // Middle-button drag pans the canvas from anywhere — over panels
+            // and empty space alike.
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if let Some((start, pan)) = this.pan_drag {
+                    this.pan = pan + (event.position - start);
+                    cx.notify();
+                }
+            }))
             .on_scroll_wheel({
                 let card_bounds = card_bounds.clone();
                 cx.listener(move |this: &mut Self, event: &ScrollWheelEvent, _, cx| {

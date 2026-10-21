@@ -2,8 +2,14 @@
 
 Authoritative reference for the bevy + gpui-wgpu + r600 patch stack. The
 r600 work is a sidecar: it exists to run GPU work on this machine's HD
-5770 (TerraScale 2, Mesa r600, GL-only, no Vulkan) and goes away when
+5770 (TeraScale 2, Mesa r600, GL-only, no Vulkan) and goes away when
 the hardware does. Nothing here is needed on Vulkan-capable machines.
+
+Retirement is scheduled, not hypothetical: an RTX 5060 (Vulkan-capable)
+is planned for this machine and its power supply is literally in the
+mail — see `research/macpro51-external-gpu-psu/` and
+`research/rpi-rtx-5060/`. When it lands, L3 is deleted and the stack
+collapses to L0-L2.
 
 Background: `research/r600-bevy/index.md` (fork details, app-level
 workarounds, upgrade procedure); `research/prime-agent/app/gpui.md`

@@ -1,14 +1,11 @@
 //! Git history via libgit2: commit list plus per-commit diffs for the
-//! canvas cards. Diffs are computed lazily and cached; line counts are
-//! gathered for the whole commit even where display is truncated.
+//! canvas cards. Diffs are computed lazily and cached; every changed line
+//! is collected — panels size themselves to the full diff.
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use git2::{Delta, Oid, Repository};
-
-/// Stop collecting diff lines after this many in one file.
-const MAX_LINES_PER_FILE: usize = 400;
 
 #[derive(Clone)]
 pub struct CommitSummary {
@@ -25,7 +22,6 @@ pub struct FileDiff {
     pub removed: usize,
     /// (added, text) — context lines are skipped.
     pub lines: Vec<(bool, String)>,
-    pub truncated: bool,
 }
 
 #[derive(Clone)]
@@ -124,7 +120,6 @@ impl GitLog {
                 added: 0,
                 removed: 0,
                 lines: Vec::new(),
-                truncated: false,
             };
             if let Some(patch) = git2::Patch::from_diff(&diff, index)? {
                 for hunk in 0..patch.num_hunks() {
@@ -135,15 +130,11 @@ impl GitLog {
                             '-' => file.removed += 1,
                             _ => continue,
                         }
-                        if file.lines.len() < MAX_LINES_PER_FILE {
-                            let text = String::from_utf8_lossy(line.content());
-                            file.lines.push((
-                                line.origin() == '+',
-                                text.trim_end_matches('\n').to_string(),
-                            ));
-                        } else {
-                            file.truncated = true;
-                        }
+                        let text = String::from_utf8_lossy(line.content());
+                        file.lines.push((
+                            line.origin() == '+',
+                            text.trim_end_matches('\n').to_string(),
+                        ));
                     }
                 }
             }

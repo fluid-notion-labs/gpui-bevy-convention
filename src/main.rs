@@ -92,35 +92,53 @@ const COMMIT_ROW_HEIGHT: f32 = 34.0;
 /// One visual row of diff lines in a file panel.
 const ROW_HEIGHT: f32 = 18.0;
 
-/// Canvas layout: a summary card, then a grid of file panels.
+/// Canvas layout: a summary card, then a grid of file panels. Panel
+/// heights follow their diff length; rows advance by the tallest panel.
 const SUMMARY_POS: (f32, f32) = (40.0, 40.0);
 const SUMMARY_SIZE: (f32, f32) = (440.0, 84.0);
-const PANEL_SIZE: (f32, f32) = (440.0, 560.0);
+const PANEL_W: f32 = 440.0;
+const PANEL_HEADER_H: f32 = 30.0;
 const GRID_COLS: usize = 3;
 const GAP: f32 = 24.0;
 const GRID_ORIGIN: (f32, f32) = (40.0, 148.0);
 
-/// Canvas-space position of file panel `index` in the grid.
-fn panel_pos(index: usize) -> (f32, f32) {
-    let col = index % GRID_COLS;
-    let row = index / GRID_COLS;
-    (
-        GRID_ORIGIN.0 + (PANEL_SIZE.0 + GAP) * col as f32,
-        GRID_ORIGIN.1 + (PANEL_SIZE.1 + GAP) * row as f32,
-    )
+fn panel_height(lines: usize) -> f32 {
+    PANEL_HEADER_H + lines as f32 * ROW_HEIGHT
+}
+
+/// Grid positions for panels with the given heights.
+fn panel_positions(heights: &[f32]) -> Vec<(f32, f32)> {
+    let mut positions: Vec<(f32, f32)> = Vec::with_capacity(heights.len());
+    let mut x;
+    let mut y = GRID_ORIGIN.1;
+    let mut row_max = 0.0f32;
+    for (index, height) in heights.iter().enumerate() {
+        if index % GRID_COLS == 0 {
+            x = GRID_ORIGIN.0;
+            if index > 0 {
+                y += row_max + GAP;
+            }
+            row_max = 0.0;
+        } else {
+            x = positions[index - 1].0 + PANEL_W + GAP;
+        }
+        positions.push((x, y));
+        row_max = row_max.max(*height);
+    }
+    positions
 }
 
 // ---------------------------------------------------------------------------
 // the app state
 // ---------------------------------------------------------------------------
 
-/// One file's diff, as a canvas panel.
+/// One file's diff, as a canvas panel. The panel sizes itself to the
+/// whole diff — nothing is truncated.
 #[derive(Clone)]
 struct FilePanel {
     path: String,
     added: usize,
     removed: usize,
-    truncated: bool,
     /// (added, text) — context lines are skipped by the git model.
     lines: Arc<Vec<(bool, String)>>,
 }
@@ -170,15 +188,7 @@ impl CanvasWindow {
                             path: file.path.clone(),
                             added: file.added,
                             removed: file.removed,
-                            truncated: file.truncated,
-                            lines: Arc::new(
-                                file.lines
-                                    .iter()
-                                    .map(|(added, text)| {
-                                        (*added, text.chars().take(120).collect())
-                                    })
-                                    .collect(),
-                            ),
+                            lines: Arc::from(file.lines.clone()),
                         })
                         .collect(),
                     total_files: diff.total_files,
@@ -201,16 +211,15 @@ impl Render for CanvasWindow {
         let selected = self.selected.clone();
         let view = cx.entity();
 
-        // Screen-space bounds of every canvas card, for scroll routing:
-        // over a card the wheel scrolls the card's own list; over empty
-        // canvas it pans.
-        let mut card_bounds = Vec::new();
-        card_bounds.push(self.card_bounds((SUMMARY_POS.0, SUMMARY_POS.1, SUMMARY_SIZE.0, SUMMARY_SIZE.1)));
-        for index in 0..panels.as_ref().map_or(0, |p| p.files.len()) {
-            let (x, y) = panel_pos(index);
-            card_bounds.push(self.card_bounds((x, y, PANEL_SIZE.0, PANEL_SIZE.1)));
-        }
-        let card_bounds = Arc::new(card_bounds);
+        // Canvas layout positions for the file panels.
+        let positions = panels.as_ref().map_or_else(Vec::new, |p| {
+            panel_positions(
+                &p.files
+                    .iter()
+                    .map(|f| panel_height(f.lines.len()))
+                    .collect::<Vec<_>>(),
+            )
+        });
 
         // --- left: commit sidebar (virtualized) ---
         let sidebar = div()
@@ -323,22 +332,15 @@ impl Render for CanvasWindow {
                     cx.notify();
                 }
             }))
+            // Plain scroll = zoom, anchored at the cursor; middle-drag pans.
             .on_scroll_wheel({
-                let card_bounds = card_bounds.clone();
                 cx.listener(move |this: &mut Self, event: &ScrollWheelEvent, _, cx| {
                     let delta = event.delta.pixel_delta(px(20.0));
-                    if event.modifiers.control {
-                        let old_zoom = this.zoom;
-                        this.zoom =
-                            (old_zoom * 1.1f32.powf(delta.y.as_f32() / 20.0)).clamp(0.2, 4.0);
-                        let cursor = event.position;
-                        let canvas_point = (cursor - this.pan) / old_zoom;
-                        this.pan = cursor - canvas_point * this.zoom;
-                    } else if card_bounds.iter().any(|b| b.contains(&event.position)) {
-                        return; // a card's list scrolls itself
-                    } else {
-                        this.pan = this.pan + delta;
-                    }
+                    let old_zoom = this.zoom;
+                    this.zoom = (old_zoom * 1.1f32.powf(delta.y.as_f32() / 20.0)).clamp(0.05, 8.0);
+                    let cursor = event.position;
+                    let canvas_point = (cursor - this.pan) / old_zoom;
+                    this.pan = cursor - canvas_point * this.zoom;
                     cx.notify();
                 })
             });
@@ -383,14 +385,14 @@ impl Render for CanvasWindow {
                 }),
         );
 
-        // --- file panels ---
+        // --- file panels (sized to their diff) ---
         if let Some(panels) = panels.as_ref() {
-            for (index, file) in panels.files.iter().enumerate() {
-                let (x, y) = panel_pos(index);
-                let bounds = self.card_bounds((x, y, PANEL_SIZE.0, PANEL_SIZE.1));
-                let lines = file.lines.clone();
-                let line_count = lines.len();
-                let list_id = SharedString::from(format!("file-{index}"));
+        for (index, file) in panels.files.iter().enumerate() {
+            let (x, y) = positions[index];
+            let bounds = self.card_bounds((x, y, PANEL_W, panel_height(file.lines.len())));
+            let lines = file.lines.clone();
+            let line_count = lines.len();
+            let list_id = SharedString::from(format!("file-{index}"));
 
                 canvas = canvas.child(
                     div()
@@ -465,22 +467,9 @@ impl Render for CanvasWindow {
                                     .collect()
                             })
                             .flex_1(),
-                        )
-                        // truncation notice
-                        .when(file.truncated, |panel| {
-                            panel.child(
-                                div()
-                                    .px_2()
-                                    .py_1()
-                                    .text_xs()
-                                    .text_color(rgb(0x6c7086))
-                                    .border_t_1()
-                                    .border_color(rgb(0x313244))
-                                    .child("… truncated"),
-                            )
-                        }),
+                        ),
                 );
-            }
+        }
         }
 
         // HUD.
@@ -499,7 +488,7 @@ impl Render for CanvasWindow {
                 .text_xs()
                 .text_color(rgb(0xcdd6f4))
                 .child(format!(
-                    "{files_label} · zoom {:.2} · scroll empty canvas: pan · middle-drag: pan · ctrl+scroll: zoom",
+                    "{files_label} · zoom {:.2} · scroll: zoom · middle-drag: pan",
                     self.zoom,
                 )),
         );

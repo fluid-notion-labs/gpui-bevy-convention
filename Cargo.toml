@@ -15,10 +15,10 @@ edition = "2021"
 # does (patches don't propagate through path dependencies).
 
 [workspace]
-members = ["viewport"]
+members = ["gpui-bevy"]
 
 [dependencies]
-bevy-viewport = { path = "viewport" }
+gpui-bevy = { path = "gpui-bevy" }
 bevy = { version = "0.20.0", default-features = false, features = [
     "2d",
     "3d",

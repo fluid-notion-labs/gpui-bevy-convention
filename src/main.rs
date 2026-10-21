@@ -5,7 +5,7 @@
 //! cards live in canvas space, are panned (scroll) and zoomed (ctrl+scroll,
 //! around the cursor). No texture windows, no culling — just layout.
 //!
-//! The bevy card comes from the `bevy-viewport` library crate: a headless
+//! The bevy card comes from the `gpui-bevy` library crate: a headless
 //! bevy app rendering on gpui's own wgpu device, shown zero-copy through
 //! the fork's surface element. Drag orbits the camera, scroll on the card
 //! zooms it, and the render target tracks the card's painted size.
@@ -41,7 +41,7 @@ fn main() {
     // buffers the driver reports for compute/fragment but cannot provide in
     // the vertex stage, or bevy's pipelines fail at creation. Auto-detected;
     // R600_COMPAT=1/0 overrides. On modern hardware this is a no-op.
-    let config = match bevy_viewport::r600_compat() {
+    let config = match gpui_bevy::r600_compat() {
         true => config.with_constrained_limits(wgpu::Limits {
             max_storage_buffers_per_shader_stage: 0,
             ..Default::default()
@@ -100,10 +100,10 @@ fn main() {
         }
 
         // The renderer filled the shared context during open_window.
-        let viewport = bevy_viewport::Viewport::new(
+        let viewport = gpui_bevy::Viewport::new(
             &gpu_context,
-            bevy_viewport::ViewportOptions {
-                r600_compat: bevy_viewport::r600_compat(),
+            gpui_bevy::ViewportOptions {
+                r600_compat: gpui_bevy::r600_compat(),
             },
             |app| {
                 app.insert_resource(SharedOrbit(orbit.clone()));
@@ -116,12 +116,12 @@ fn main() {
         {
             let orbit = orbit.clone();
             viewport.on_input(move |event| match event {
-                bevy_viewport::InputEvent::Drag { dx, dy } => {
+                gpui_bevy::InputEvent::Drag { dx, dy } => {
                     let mut orbit = orbit.lock().unwrap();
                     orbit.yaw -= dx * 0.01;
                     orbit.pitch = (orbit.pitch + dy * 0.01).clamp(-1.45, 1.45);
                 }
-                bevy_viewport::InputEvent::Scroll { dy } => {
+                gpui_bevy::InputEvent::Scroll { dy } => {
                     let mut orbit = orbit.lock().unwrap();
                     let factor = (-dy / 300.0).exp();
                     orbit.distance = (orbit.distance * factor).clamp(1.5, 30.0);
@@ -158,7 +158,7 @@ const COMMIT_ROW_HEIGHT: f32 = 34.0;
 const DIFF_PANE_WIDTH: f32 = 480.0;
 
 struct CanvasWindow {
-    viewport: Option<bevy_viewport::Viewport>,
+    viewport: Option<gpui_bevy::Viewport>,
     git: Option<GitLog>,
     /// Shared snapshot for the sidebar's uniform_list closure.
     commits: std::sync::Arc<Vec<git::CommitSummary>>,

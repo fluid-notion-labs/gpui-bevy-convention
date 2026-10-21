@@ -11,7 +11,7 @@
 //! and cube count and switches the shape. When a cube reaches the top
 //! of the column it re-enters at the bottom at a random spot.
 //!
-//! Run with `cargo run -p bevy-viewport --example transparent_cubes`.
+//! Run with `cargo run -p gpui-bevy --example transparent_cubes`.
 
 use std::sync::{Arc, Mutex};
 
@@ -23,7 +23,7 @@ use gpui::{
 };
 use gpui_wgpu::{GpuContext, GpuContextConfig};
 
-use bevy_viewport::{r600_compat, InputEvent, Viewport, ViewportOptions};
+use gpui_bevy::{r600_compat, InputEvent, Viewport, ViewportOptions};
 
 fn main() {
     let _ = env_logger::try_init();

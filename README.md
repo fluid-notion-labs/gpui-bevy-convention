@@ -16,12 +16,13 @@ checkouts, and consumer apps connect.
 
 ## Layout
 
-- `viewport/` — `bevy-viewport` library: headless bevy on gpui's wgpu
-  device, exposed as a gpui element (`src/lib.rs` is the glue; the
-  place bevy-version churn lands).
+- `gpui-bevy/` — the **L2 integration crate**: headless bevy on gpui's
+  wgpu device, exposed as a gpui element. This is the reusable
+  `gpui-bevy` crate the layering plan calls for; bevy-version churn
+  lands here and nowhere else.
 - `src/main.rs` — the app: infinite canvas of cards (bevy viewport
   card, git commit list, diff pane via libgit2).
-- `viewport/examples/transparent_cubes.rs` — 100-cube helix demo with
+- `gpui-bevy/examples/transparent_cubes.rs` — 100-cube helix demo with
   inspector panel.
 
 ## Status

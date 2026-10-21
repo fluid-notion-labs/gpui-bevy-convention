@@ -60,8 +60,7 @@ flowchart LR
     SCENEMCP -- "naga r600-29.0.4" --> WGPU_R600
     SEAVIEW -- "naga r600-29.0.4" --> WGPU_R600
 
-    PAGPUI -- path deps --> GPUI
-    PAGPUI -- path deps --> GPUIKIT
+    PAGPUI -. "gpui-kit dependency; vendor retarget pending" .-> GPUIKIT
 ```
 
 ## Branch contents

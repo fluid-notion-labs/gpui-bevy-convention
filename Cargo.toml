@@ -19,7 +19,7 @@ members = ["viewport"]
 
 [dependencies]
 bevy-viewport = { path = "viewport" }
-bevy = { version = "0.19.1", default-features = false, features = [
+bevy = { version = "0.20.0", default-features = false, features = [
     "2d",
     "3d",
     "ui",
@@ -42,39 +42,44 @@ gpui_linux = { package = "gpui-linux-gpui-unofficial", path = "../../vendor/gpui
 [patch.crates-io]
 # r600 compatibility patches (this machine: HD 5770, GL-only, no Vulkan,
 # 0 vertex-stage storage blocks). Same stack mbed uses — see
-# research/r600-bevy/index.md. bevy_mikktspace is NOT here: it lives in
+# research/r600-bevy/index.md. Fork branches: bevy-r600 r600-0.20.0,
+# wgpu-r600 r600-30.0.1 (wgpu 30, required by bevy 0.20). bevy_mikktspace is NOT here: it lives in
 # its own repo, so the registry version is correct.
-bevy = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_render = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-naga = { git = "https://github.com/fluid-notion-labs/wgpu-r600", branch = "r600-29.0.4" }
-bevy_a11y = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_app = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_asset = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_camera = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_color = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_core_pipeline = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_derive = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_ecs = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_gizmos = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_image = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_input = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_light = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_log = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_math = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_mesh = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_pbr = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_picking = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_platform = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_reflect = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_shader = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_state = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_time = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_transform = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_ui = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_ui_render = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_utils = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_window = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
-bevy_winit = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.19.1" }
+bevy = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_render = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+naga = { git = "https://github.com/fluid-notion-labs/wgpu-r600", branch = "r600-30.0.1" }
+# wgpu 30 split naga's shared types into a separate crate; it must come
+# from the same fork or the fork's naga and the registry's wgpu-hal see
+# two incompatible copies.
+naga-types = { git = "https://github.com/fluid-notion-labs/wgpu-r600", branch = "r600-30.0.1" }
+bevy_a11y = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_app = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_asset = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_camera = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_color = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_core_pipeline = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_derive = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_ecs = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_gizmos = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_image = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_input = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_light = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_log = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_math = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_mesh = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_pbr = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_picking = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_platform = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_reflect = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_shader = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_state = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_time = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_transform = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_ui = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_ui_render = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_utils = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_window = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+bevy_winit = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
 
 # Keep the vendored gpui-unofficial 1.20.0-pre closure pinned: the fork's
 # own [patch.crates-io] does not propagate through path dependencies,

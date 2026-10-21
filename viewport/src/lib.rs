@@ -35,7 +35,6 @@ use bevy::{
     render::{
         renderer::{
             RenderAdapter, RenderAdapterInfo, RenderDevice, RenderInstance, RenderQueue,
-            WgpuWrapper,
         },
         render_asset::RenderAssets,
         render_resource::{Extent3d, TextureFormat, TextureUsages},
@@ -392,15 +391,15 @@ impl EmbeddedBevy {
                     ..default()
                 })
                 .set(RenderPlugin {
-                    // bevy's RenderDevice holds an owned wgpu::Device; wgpu 29
-                    // handle types are cheap internal Arc clones, so this
-                    // shares the same underlying device.
+                    // bevy's RenderDevice holds an owned wgpu::Device; the
+                    // wgpu handle types are cheap internal Arc clones, so
+                    // this shares the same underlying device.
                     render_creation: RenderCreation::manual(
                         RenderDevice::from((*device).clone()),
-                        RenderQueue(Arc::new(WgpuWrapper::new((*queue).clone()))),
-                        RenderAdapterInfo(WgpuWrapper::new(adapter_info)),
-                        RenderAdapter(Arc::new(WgpuWrapper::new(adapter))),
-                        RenderInstance(Arc::new(WgpuWrapper::new(instance))),
+                        RenderQueue::new((*queue).clone()),
+                        RenderAdapterInfo::new(adapter_info),
+                        RenderAdapter::new(adapter),
+                        RenderInstance::new(instance),
                     ),
                     // r600: async pipeline compilation deadlocks the GLES
                     // backend's device lock. Harmless (slower first frame)

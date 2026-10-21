@@ -247,6 +247,7 @@ impl Render for CanvasWindow {
                     .child(format!("commits ({})", commits.len())),
             )
             .child(
+                div().pt_1().px_1().flex_1().flex().flex_col().child(
                 uniform_list("commit-list", commits.len(), {
                     let commits = commits.clone();
                     let selected = selected.clone();
@@ -264,7 +265,7 @@ impl Render for CanvasWindow {
                                     .flex()
                                     .flex_col()
                                     .justify_center()
-                                    .px_2()
+                                    .px_3()
                                     .cursor_pointer()
                                     .bg(if is_selected {
                                         rgb(0x45475a)
@@ -304,7 +305,7 @@ impl Render for CanvasWindow {
                             .collect()
                     }
                 })
-                .flex_1(),
+                .flex_1()),
             );
 
         // --- the infinite canvas ---

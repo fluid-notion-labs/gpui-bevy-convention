@@ -9,6 +9,24 @@ Background: `research/r600-bevy/index.md` (fork details, app-level
 workarounds, upgrade procedure); `research/prime-agent/app/gpui.md`
 (gpui-bevy integration decision).
 
+## Target layering (decided 2026-10-21)
+
+| Layer | Content | Form |
+|---|---|---|
+| L0 | gpui repackage: gpui-unofficial mirror closure + textured stack | vendored closure (`vendor/gpui-unofficial`), patchstack layers |
+| L1 | gpui-kit retarget | `vendor/gpui-kit`, path deps into L0 |
+| L2 | bevy + `gpui-bevy` integration crate | extracted from `viewport/src/lib.rs` (device adoption, `RenderCreation::Manual`, surface handoff); depends on L0–L1 only |
+| L3 | r600 sidecar | `[patch.crates.io]` stanzas (bevy-r600 / wgpu-r600), `R600_COMPAT`, app-level workarounds — quarantined here, one deletion removes it |
+
+Apps (pa-gpui, future consumers) depend on L0–L2 and never see L3.
+When this machine gets a Vulkan-capable GPU, the sidecar is deleted and
+apps go stock crates.io bevy + mirror gpui.
+
+Open: L0 version — stay at 1.20.0-pre (validated, current) vs
+forward-port the textured stack to the mirror's 1.24.1-pre (fresh
+engine, ~30% strict rejects per patchstack). Lean: 1.20.0-pre now,
+1.24 forward-port as first scheduled item after the L2 extraction.
+
 ```mermaid
 flowchart LR
     subgraph upstream["Upstream"]

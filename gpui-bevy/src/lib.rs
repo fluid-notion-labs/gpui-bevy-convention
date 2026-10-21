@@ -197,12 +197,6 @@ impl ViewportElement {
             }
         }
     }
-
-    fn emit(&self, event: InputEvent) {
-        if let Some(handler) = self.viewport.0.shared.handler.borrow().as_ref() {
-            handler(event);
-        }
-    }
 }
 
 impl Element for ViewportElement {

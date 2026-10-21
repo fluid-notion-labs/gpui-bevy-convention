@@ -1,37 +1,25 @@
-//! An infinite canvas of cards: a live bevy viewport, a commit list, and
-//! the selected commit's diff.
+//! A git history browser on an infinite canvas: commit list on the left,
+//! and every file touched by the selected commit as its own panel on the
+//! canvas.
 //!
-//! The minimal-canvas sibling of the fork's `infinite`_`canvas` example:
-//! cards live in canvas space, are panned (scroll) and zoomed (ctrl+scroll,
-//! around the cursor). No texture windows, no culling — just layout.
-//!
-//! The bevy card comes from the `gpui-bevy` library crate: a headless
-//! bevy app rendering on gpui's own wgpu device, shown zero-copy through
-//! the fork's surface element. Drag orbits the camera, scroll on the card
-//! zooms it, and the render target tracks the card's painted size.
-//!
-//! The git cards (libgit2) show the host repository's history: click a
-//! commit to see its diff on the right.
+//! The successor of the old single-diff-pane layout (and of the bevy cube
+//! card, which moved to the `gpui-bevy` crate's `transparent_cubes`
+//! example): the commit's diff is split per file by the git model, and
+//! the canvas lays the file panels out in a grid that pans (scroll over
+//! empty space) and zooms (ctrl+scroll, around the cursor). Each panel
+//! scrolls its own diff lines.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use bevy::prelude::*;
+use git::{CommitSummary, GitLog};
 use gpui::{
-    prelude::*,
-    div, px, App, AppContext, Application, Bounds, ClickEvent, Context, IntoElement, ParentElement,
-    Pixels, Point, Render, SharedString, Styled, Window, WindowBounds, WindowOptions, rgb, size,
+    div, prelude::*, px, size, App, Application, Bounds, ClickEvent, Context, IntoElement,
+    ParentElement, Pixels, Point, Render, ScrollWheelEvent, SharedString, Styled, Window,
+    WindowBounds, WindowOptions, rgb, uniform_list,
 };
 use gpui_wgpu::{GpuContext, GpuContextConfig, wgpu};
 
 mod git;
-use git::GitLog;
-use gpui::uniform_list;
-
-/// Card layout in canvas space: x, y, w, h.
-const BEVY_CARD: (f32, f32, f32, f32) = (40.0, 40.0, 380.0, 300.0);
-const DIFF_CARD: (f32, f32, f32, f32) = (40.0, 40.0, 740.0, 660.0);
-/// Sidebar width for the commit list.
-const SIDEBAR_WIDTH: f32 = 280.0;
 
 fn main() {
     let _ = env_logger::try_init();
@@ -39,8 +27,9 @@ fn main() {
     let config = GpuContextConfig::default().with_all_adapter_features(true);
     // r600 (pre-GCN AMD, GL-only): the shared device must hide the storage
     // buffers the driver reports for compute/fragment but cannot provide in
-    // the vertex stage, or bevy's pipelines fail at creation. Auto-detected;
-    // R600_COMPAT=1/0 overrides. On modern hardware this is a no-op.
+    // the vertex stage. Auto-detected; R600_COMPAT=1/0 overrides. On modern
+    // hardware this is a no-op. gpui itself needs this on this machine, even
+    // without a bevy card.
     let config = match gpui_bevy::r600_compat() {
         true => config.with_constrained_limits(wgpu::Limits {
             max_storage_buffers_per_shader_stage: 0,
@@ -49,122 +38,106 @@ fn main() {
         false => config,
     };
     let gpu_context = GpuContext::new(config);
-    let platform = gpui_linux::current_platform_with_gpu(gpu_context.clone());
+    let platform = gpui_linux::current_platform_with_gpu(gpu_context);
 
-    let orbit: Arc<Mutex<OrbitState>> = Arc::default();
-
-    Application::with_platform(platform).run(move |cx: &mut App| {
+    Application::with_platform(platform).run(|cx: &mut App| {
         let bounds = Bounds {
             origin: Default::default(),
             size: size(px(1100.0), px(750.0)),
         };
-        let window_handle = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    ..Default::default()
-                },
-                |_, cx| {
-                    let repo_path = std::env::var("REPO_PATH").unwrap_or_else(|_| {
-                        "/mnt/data/projects/explorations/vendor/gpui-unofficial".into()
-                    });
-                    let git = match GitLog::open(std::path::Path::new(&repo_path)) {
-                        Ok(log) => Some(log),
-                        Err(error) => {
-                            eprintln!("git: {error}");
-                            None
-                        }
-                    };
-                    let selected = git.as_ref().and_then(|log| {
-                        log.commits.first().map(|commit| commit.id.clone())
-                    });
-                    let commits = git.as_ref().map_or_else(Vec::new, |log| log.commits.clone());
-                    cx.new(|_| CanvasWindow {
-                        viewport: None,
-                        git,
-                        commits: std::sync::Arc::new(commits),
-                        selected,
-                        diff_rows: None,
-                        pan: Point::new(px(30.0), px(30.0)),
-                        zoom: 1.0,
-                    })
-                },
-            )
-            .expect("failed to open window");
-
-        // The bevy viewport is the original showcase; hidden by default —
-        // set SHOW_BEVY=1 to get the cube card back on the canvas.
-        if std::env::var("SHOW_BEVY").is_err() {
-            cx.activate(true);
-            return;
-        }
-
-        // The renderer filled the shared context during open_window.
-        let viewport = gpui_bevy::Viewport::new(
-            &gpu_context,
-            gpui_bevy::ViewportOptions {
-                r600_compat: gpui_bevy::r600_compat(),
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
             },
-            |app| {
-                app.insert_resource(SharedOrbit(orbit.clone()));
-                app.add_systems(Startup, setup_stress_scene);
-                app.add_systems(Update, orbit_camera);
+            |_, cx| {
+                let repo_path = std::env::var("REPO_PATH")
+                    .unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+                let git = match GitLog::open(std::path::Path::new(&repo_path)) {
+                    Ok(log) => Some(log),
+                    Err(error) => {
+                        eprintln!("git: {error}");
+                        None
+                    }
+                };
+                let selected =
+                    git.as_ref().and_then(|log| log.commits.first().map(|c| c.id.clone()));
+                let commits = git.as_ref().map_or_else(Vec::new, |log| log.commits.clone());
+                cx.new(|_| CanvasWindow {
+                    git,
+                    commits: Arc::new(commits),
+                    selected,
+                    panels: None,
+                    pan: Point::new(px(0.0), px(0.0)),
+                    zoom: 1.0,
+                })
             },
         )
-        .expect("failed to build bevy viewport");
-
-        {
-            let orbit = orbit.clone();
-            viewport.on_input(move |event| match event {
-                gpui_bevy::InputEvent::Drag { dx, dy } => {
-                    let mut orbit = orbit.lock().unwrap();
-                    orbit.yaw -= dx * 0.01;
-                    orbit.pitch = (orbit.pitch + dy * 0.01).clamp(-1.45, 1.45);
-                }
-                gpui_bevy::InputEvent::Scroll { dy } => {
-                    let mut orbit = orbit.lock().unwrap();
-                    let factor = (-dy / 300.0).exp();
-                    orbit.distance = (orbit.distance * factor).clamp(1.5, 30.0);
-                }
-                _ => {}
-            });
-        }
-
-        window_handle
-            .update(cx, |this: &mut CanvasWindow, _window, _cx| {
-                this.viewport = Some(viewport);
-            })
-            .unwrap();
+        .expect("failed to open window");
 
         cx.activate(true);
     });
 }
 
 // ---------------------------------------------------------------------------
-// the app view: commit sidebar | infinite canvas | diff pane
+// canvas layout
 // ---------------------------------------------------------------------------
 
-/// One visual row in the diff pane. All rows share a fixed height so the
-/// list can virtualize.
-#[derive(Clone)]
-enum DiffRow {
-    Header { path: String, added: usize, removed: usize },
-    Line { added: bool, text: String },
-    Truncated,
+/// Sidebar width for the commit list.
+const SIDEBAR_WIDTH: f32 = 280.0;
+const COMMIT_ROW_HEIGHT: f32 = 34.0;
+
+/// One visual row of diff lines in a file panel.
+const ROW_HEIGHT: f32 = 18.0;
+
+/// Canvas layout: a summary card, then a grid of file panels.
+const SUMMARY_POS: (f32, f32) = (40.0, 40.0);
+const SUMMARY_SIZE: (f32, f32) = (440.0, 84.0);
+const PANEL_SIZE: (f32, f32) = (440.0, 560.0);
+const GRID_COLS: usize = 3;
+const GAP: f32 = 24.0;
+const GRID_ORIGIN: (f32, f32) = (40.0, 148.0);
+
+/// Canvas-space position of file panel `index` in the grid.
+fn panel_pos(index: usize) -> (f32, f32) {
+    let col = index % GRID_COLS;
+    let row = index / GRID_COLS;
+    (
+        GRID_ORIGIN.0 + (PANEL_SIZE.0 + GAP) * col as f32,
+        GRID_ORIGIN.1 + (PANEL_SIZE.1 + GAP) * row as f32,
+    )
 }
 
-const ROW_HEIGHT: f32 = 18.0;
-const COMMIT_ROW_HEIGHT: f32 = 34.0;
-const DIFF_PANE_WIDTH: f32 = 480.0;
+// ---------------------------------------------------------------------------
+// the app state
+// ---------------------------------------------------------------------------
+
+/// One file's diff, as a canvas panel.
+#[derive(Clone)]
+struct FilePanel {
+    path: String,
+    added: usize,
+    removed: usize,
+    truncated: bool,
+    /// (added, text) — context lines are skipped by the git model.
+    lines: Arc<Vec<(bool, String)>>,
+}
+
+/// Everything the canvas shows for the selected commit.
+struct Panels {
+    subject: String,
+    author: String,
+    files: Vec<FilePanel>,
+    total_files: usize,
+}
 
 struct CanvasWindow {
-    viewport: Option<gpui_bevy::Viewport>,
     git: Option<GitLog>,
     /// Shared snapshot for the sidebar's uniform_list closure.
-    commits: std::sync::Arc<Vec<git::CommitSummary>>,
+    commits: Arc<Vec<CommitSummary>>,
     selected: Option<String>,
-    /// Built diff rows, cached per selected commit.
-    diff_rows: Option<(String, std::sync::Arc<Vec<DiffRow>>)>,
+    /// Built file panels, cached per selected commit.
+    panels: Option<(String, Arc<Panels>)>,
     pan: Point<Pixels>,
     zoom: f32,
 }
@@ -177,59 +150,63 @@ impl CanvasWindow {
         }
     }
 
-    /// (Re)builds the diff pane rows when the selection changed.
-    fn diff_rows(&mut self) -> std::sync::Arc<Vec<DiffRow>> {
+    /// (Re)builds the file panels when the selection changed.
+    fn panels(&mut self) -> Option<Arc<Panels>> {
         if let Some(selected) = self.selected.clone() {
-            let needs_rebuild = self
-                .diff_rows
-                .as_ref()
-                .map_or(true, |(id, _)| *id != selected);
+            let needs_rebuild = self.panels.as_ref().map_or(true, |(id, _)| *id != selected);
             if needs_rebuild {
-                let diff = self.git.as_mut().and_then(|log| log.diff(&selected).cloned());
-                let rows = diff.map(|diff| {
-                        let mut rows = Vec::new();
-                        for file in &diff.files {
-                            rows.push(DiffRow::Header {
-                                path: file.path.clone(),
-                                added: file.added,
-                                removed: file.removed,
-                            });
-                            for (added, text) in &file.lines {
-                                rows.push(DiffRow::Line {
-                                    added: *added,
-                                    text: text.chars().take(96).collect(),
-                                });
-                            }
-                            if file.truncated {
-                                rows.push(DiffRow::Truncated);
-                            }
-                        }
-                        std::sync::Arc::new(rows)
-                    })
-                    .unwrap_or_default();
-                self.diff_rows = Some((selected, rows));
+                let built = self.git.as_mut().and_then(|log| log.diff(&selected).cloned());
+                let panels = built.map(|diff| Panels {
+                    subject: diff.subject,
+                    author: diff.author,
+                    files: diff
+                        .files
+                        .iter()
+                        .map(|file| FilePanel {
+                            path: file.path.clone(),
+                            added: file.added,
+                            removed: file.removed,
+                            truncated: file.truncated,
+                            lines: Arc::new(
+                                file.lines
+                                    .iter()
+                                    .map(|(added, text)| {
+                                        (*added, text.chars().take(120).collect())
+                                    })
+                                    .collect(),
+                            ),
+                        })
+                        .collect(),
+                    total_files: diff.total_files,
+                });
+                self.panels = panels.map(|p| (selected.clone(), Arc::new(p)));
             }
         }
-        self.diff_rows
-            .as_ref()
-            .map(|(_, rows)| rows.clone())
-            .unwrap_or_default()
+        self.panels.as_ref().map(|(_, panels)| panels.clone())
     }
 }
 
-impl Render for CanvasWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The viewport element pumps bevy on paint; keep frames coming so
-        // the scene animates and clicks repaint.
-        window.request_animation_frame();
-        let bevy_screen_bounds = self.card_bounds(BEVY_CARD);
-        let diff_screen_bounds = self.card_bounds(DIFF_CARD);
+// ---------------------------------------------------------------------------
+// the view: commit sidebar | infinite canvas of file panels
+// ---------------------------------------------------------------------------
 
-        let rows = self.diff_rows();
+impl Render for CanvasWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let panels = self.panels();
         let commits = self.commits.clone();
         let selected = self.selected.clone();
         let view = cx.entity();
-        let row_count = rows.len();
+
+        // Screen-space bounds of every canvas card, for scroll routing:
+        // over a card the wheel scrolls the card's own list; over empty
+        // canvas it pans.
+        let mut card_bounds = Vec::new();
+        card_bounds.push(self.card_bounds((SUMMARY_POS.0, SUMMARY_POS.1, SUMMARY_SIZE.0, SUMMARY_SIZE.1)));
+        for index in 0..panels.as_ref().map_or(0, |p| p.files.len()) {
+            let (x, y) = panel_pos(index);
+            card_bounds.push(self.card_bounds((x, y, PANEL_SIZE.0, PANEL_SIZE.1)));
+        }
+        let card_bounds = Arc::new(card_bounds);
 
         // --- left: commit sidebar (virtualized) ---
         let sidebar = div()
@@ -307,15 +284,16 @@ impl Render for CanvasWindow {
                 .flex_1(),
             );
 
-        // --- middle: the infinite canvas ---
+        // --- the infinite canvas ---
         let mut canvas = div()
             .id("canvas")
             .flex_1()
             .h_full()
             .overflow_hidden()
             .bg(rgb(0x11111b))
-            .on_scroll_wheel(cx.listener(
-                move |this: &mut Self, event: &gpui::ScrollWheelEvent, _, cx| {
+            .on_scroll_wheel({
+                let card_bounds = card_bounds.clone();
+                cx.listener(move |this: &mut Self, event: &ScrollWheelEvent, _, cx| {
                     let delta = event.delta.pixel_delta(px(20.0));
                     if event.modifiers.control {
                         let old_zoom = this.zoom;
@@ -324,118 +302,116 @@ impl Render for CanvasWindow {
                         let cursor = event.position;
                         let canvas_point = (cursor - this.pan) / old_zoom;
                         this.pan = cursor - canvas_point * this.zoom;
-                    } else if bevy_screen_bounds.contains(&event.position) {
-                        return; // camera zoom, handled by the viewport
-                    } else if diff_screen_bounds.contains(&event.position) {
-                        return; // diff list scrolls itself
+                    } else if card_bounds.iter().any(|b| b.contains(&event.position)) {
+                        return; // a card's list scrolls itself
                     } else {
                         this.pan = this.pan + delta;
                     }
                     cx.notify();
-                },
-            ));
+                })
+            });
 
-        // Bevy viewport card.
-        if let Some(viewport) = self.viewport.as_ref() {
-            let bounds = self.card_bounds(BEVY_CARD);
-            canvas = canvas.child(
-                div()
-                    .absolute()
-                    .left(bounds.origin.x)
-                    .top(bounds.origin.y)
-                    .w(bounds.size.width)
-                    .h(bounds.size.height)
-                    .rounded_md()
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(rgb(0x45475a))
-                    .bg(rgb(0x1a1a28))
-                    .child(viewport.element()),
-            );
-        }
-
-        // HUD.
-        let frame_ms = self.viewport.as_ref().map_or(0.0, |v| v.last_update_ms());
-        let mut canvas = canvas.child(
+        // --- summary card ---
+        let summary_bounds = self.card_bounds((SUMMARY_POS.0, SUMMARY_POS.1, SUMMARY_SIZE.0, SUMMARY_SIZE.1));
+        canvas = canvas.child(
             div()
                 .absolute()
-                .top_2()
-                .left_2()
-                .px_2()
-                .py_1()
-                .rounded_sm()
-                .bg(rgb(0x313244))
-                .text_xs()
-                .text_color(rgb(0xcdd6f4))
-                .child(if self.viewport.is_some() {
-                    format!(
-                        "{} cubes · bevy {:.1} ms · zoom {:.2} · scroll: pan · ctrl+scroll: zoom · drag card: orbit",
-                        stress_count(),
-                        frame_ms,
-                        self.zoom,
-                    )
-                } else {
-                    format!("zoom {:.2} · scroll: pan · ctrl+scroll: zoom", self.zoom)
+                .left(summary_bounds.origin.x)
+                .top(summary_bounds.origin.y)
+                .w(summary_bounds.size.width)
+                .h(summary_bounds.size.height)
+                .flex()
+                .flex_col()
+                .justify_center()
+                .px_3()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(0x45475a))
+                .bg(rgb(0x1e1e2e))
+                .overflow_hidden()
+                .child(match panels.as_ref() {
+                    Some(panels) => {
+                        let files_label = if panels.files.len() == panels.total_files {
+                            format!("{} files", panels.total_files)
+                        } else {
+                            format!("{} of {} files", panels.files.len(), panels.total_files)
+                        };
+                        div().flex().flex_col().gap_1()
+                            .child(div().text_sm().text_color(rgb(0xcdd6f4)).truncate().child(panels.subject.clone()))
+                            .child(
+                                div().flex().gap_3().text_xs().text_color(rgb(0xa6adc8))
+                                    .child(panels.author.clone())
+                                    .child(files_label),
+                            )
+                    }
+                    None => div()
+                        .text_sm()
+                        .text_color(rgb(0x6c7086))
+                        .child("select a commit"),
                 }),
         );
 
-        // --- diff pane as a card on the canvas (docked feel, but it
-        // pans/zooms with the canvas like any other card) ---
-        if self.selected.is_some() {
-            let bounds = self.card_bounds(DIFF_CARD);
-            canvas = canvas.child(
-                div()
-                    .absolute()
-                    .left(bounds.origin.x)
-                    .top(bounds.origin.y)
-                    .w(bounds.size.width)
-                    .h(bounds.size.height)
-                    .flex()
-                    .flex_col()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(0x313244))
-                    .bg(rgb(0x181825))
-                    .overflow_hidden()
-                    .child({
-                        let header = self
-                            .git
-                            .as_ref()
-                            .zip(self.selected.as_ref())
-                            .and_then(|(log, id)| {
-                                log.commits
-                                    .iter()
-                                    .find(|c| &c.id == id)
-                                    .map(|c| format!("{} · {}", c.short, c.subject))
-                            })
-                            .unwrap_or_else(|| "select a commit".into());
-                        div()
-                            .px_2()
-                            .py_2()
-                            .text_xs()
-                            .text_color(rgb(0xa6adc8))
-                            .child(header)
-                    })
-                    .child(
-                        uniform_list("diff-rows", row_count, {
-                            let rows = rows.clone();
-                            move |range, _, _| {
+        // --- file panels ---
+        if let Some(panels) = panels.as_ref() {
+            for (index, file) in panels.files.iter().enumerate() {
+                let (x, y) = panel_pos(index);
+                let bounds = self.card_bounds((x, y, PANEL_SIZE.0, PANEL_SIZE.1));
+                let lines = file.lines.clone();
+                let line_count = lines.len();
+                let list_id = SharedString::from(format!("file-{index}"));
+
+                canvas = canvas.child(
+                    div()
+                        .absolute()
+                        .left(bounds.origin.x)
+                        .top(bounds.origin.y)
+                        .w(bounds.size.width)
+                        .h(bounds.size.height)
+                        .flex()
+                        .flex_col()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(0x313244))
+                        .bg(rgb(0x181825))
+                        .overflow_hidden()
+                        // header: path + stats
+                        .child(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .bg(rgb(0x1e1e2e))
+                                .border_b_1()
+                                .border_color(rgb(0x313244))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(0xf9e2af))
+                                        .truncate()
+                                        .child(file.path.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_2()
+                                        .text_xs()
+                                        .child(
+                                            div().text_color(rgb(0xa6e3a1)).child(format!("+{}", file.added)),
+                                        )
+                                        .child(
+                                            div().text_color(rgb(0xf38ba8)).child(format!("-{}", file.removed)),
+                                        ),
+                                ),
+                        )
+                        // diff lines (virtualized)
+                        .child(
+                            uniform_list(list_id, line_count, move |range, _, _| {
                                 range
-                                    .map(|i| match &rows[i] {
-                                        DiffRow::Header { path, added, removed } => div()
-                                            .h(px(ROW_HEIGHT))
-                                            .w_full()
-                                            .px_2()
-                                            .flex()
-                                            .items_center()
-                                            .border_t_1()
-                                            .border_color(rgb(0x313244))
-                                            .text_xs()
-                                            .line_height(px(ROW_HEIGHT))
-                                            .text_color(rgb(0xf9e2af))
-                                            .truncate()
-                                            .child(format!("{path}  +{added} −{removed}")),
-                                        DiffRow::Line { added, text } => div()
+                                    .map(|i| {
+                                        let (added, text) = &lines[i];
+                                        div()
                                             .h(px(ROW_HEIGHT))
                                             .w_full()
                                             .px_2()
@@ -452,25 +428,49 @@ impl Render for CanvasWindow {
                                             .child(format!(
                                                 "{} {text}",
                                                 if *added { "+" } else { "-" }
-                                            )),
-                                        DiffRow::Truncated => div()
-                                            .h(px(ROW_HEIGHT))
-                                            .w_full()
-                                            .px_2()
-                                            .flex()
-                                            .items_center()
-                                            .text_xs()
-                                            .line_height(px(ROW_HEIGHT))
-                                            .text_color(rgb(0x6c7086))
-                                            .child("…"),
+                                            ))
                                     })
                                     .collect()
-                            }
-                        })
-                        .flex_1(),
-                    ),
-            );
+                            })
+                            .flex_1(),
+                        )
+                        // truncation notice
+                        .when(file.truncated, |panel| {
+                            panel.child(
+                                div()
+                                    .px_2()
+                                    .py_1()
+                                    .text_xs()
+                                    .text_color(rgb(0x6c7086))
+                                    .border_t_1()
+                                    .border_color(rgb(0x313244))
+                                    .child("… truncated"),
+                            )
+                        }),
+                );
+            }
         }
+
+        // HUD.
+        let files_label = panels
+            .as_ref()
+            .map_or_else(|| "no commit".to_string(), |p| format!("{} files", p.files.len()));
+        canvas = canvas.child(
+            div()
+                .absolute()
+                .top_2()
+                .left_2()
+                .px_2()
+                .py_1()
+                .rounded_sm()
+                .bg(rgb(0x313244))
+                .text_xs()
+                .text_color(rgb(0xcdd6f4))
+                .child(format!(
+                    "{files_label} · zoom {:.2} · scroll over empty canvas: pan · ctrl+scroll: zoom",
+                    self.zoom,
+                )),
+        );
 
         div()
             .id("root")
@@ -480,123 +480,5 @@ impl Render for CanvasWindow {
             .bg(rgb(0x11111b))
             .child(sidebar)
             .child(canvas)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// bevy scene and camera (app-side; registered via Viewport::new configure)
-// ---------------------------------------------------------------------------
-
-/// Camera orbit, shared between the input handler and the camera system.
-#[derive(Clone, Copy, Default)]
-struct OrbitState {
-    yaw: f32,
-    pitch: f32,
-    distance: f32,
-}
-
-#[derive(Resource, Clone)]
-struct SharedOrbit(Arc<Mutex<OrbitState>>);
-
-/// Number of cubes for the stress scene (STRESS env; 0 disables the grid
-/// and falls back to the single demo cube).
-fn stress_count() -> usize {
-    std::env::var("STRESS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(256)
-}
-
-/// many_cubes-inspired stress scene: a 3D grid of N colored cubes. Static
-/// on purpose — the stress is draw calls and culling, not animation.
-///
-/// The clear color is transparent and tonemapping is off, so the scene
-/// floats over whatever is behind the window: the surface element carries
-/// the alpha channel through to the compositor.
-fn setup_stress_scene(
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut orbit: ResMut<SharedOrbit>,
-) {
-    use bevy::core_pipeline::tonemapping::Tonemapping;
-
-    // Fully transparent background — desktop shows through the viewport.
-    commands.insert_resource(ClearColor(Color::srgba(0.0, 0.0, 0.0, 0.0)));
-
-    let count = stress_count();
-    let side = (count as f32).cbrt().ceil().max(1.0);
-    let spacing = 1.2;
-
-    // Camera framed on the grid; input still orbits/zooms from here.
-    let mut orbit = orbit.0.lock().unwrap();
-    orbit.distance = side * spacing * 1.5;
-
-    commands.spawn((
-        Camera3d::default(),
-        Camera::default(),
-        Tonemapping::None,
-        Transform::IDENTITY,
-    ));
-    commands.spawn((
-        DirectionalLight {
-            shadow_maps_enabled: false,
-            ..default()
-        },
-        Transform::from_xyz(3.0, 6.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
-
-    // Deterministic per-cube variation (many_cubes uses ChaCha; a plain
-    // LCG keeps it dependency-free).
-    let mut rng = 0x2545F4914F6CDD1Du64;
-    let mut next = move || {
-        rng ^= rng << 13;
-        rng ^= rng >> 7;
-        rng ^= rng << 17;
-        rng
-    };
-
-    let mesh = meshes.add(Cuboid::from_length(1.0));
-    let half = (side - 1.0) * spacing * 0.5;
-    let mut spawned = 0usize;
-    'grid: for x in 0..side as usize {
-        for y in 0..side as usize {
-            for z in 0..side as usize {
-                if spawned >= count {
-                    break 'grid;
-                }
-                let (r, g, b) = (
-                    0.3 + (next() % 1000) as f32 / 1000.0 * 0.7,
-                    0.3 + (next() % 1000) as f32 / 1000.0 * 0.7,
-                    0.3 + (next() % 1000) as f32 / 1000.0 * 0.7,
-                );
-                let scale = 0.15 + (next() % 1000) as f32 / 1000.0 * 0.25;
-                commands.spawn((
-                    Mesh3d(mesh.clone()),
-                    MeshMaterial3d(materials.add(StandardMaterial {
-                        base_color: Color::srgb(r, g, b),
-                        reflectance: 0.1,
-                        ..default()
-                    })),
-                    Transform::from_xyz(
-                        x as f32 * spacing - half,
-                        y as f32 * spacing - half,
-                        z as f32 * spacing - half,
-                    )
-                    .with_scale(Vec3::splat(scale)),
-                ));
-                spawned += 1;
-            }
-        }
-    }
-}
-
-fn orbit_camera(orbit: Res<SharedOrbit>, mut cameras: Query<&mut Transform, With<Camera3d>>) {
-    let orbit = orbit.0.lock().unwrap();
-    let (sy, cy) = orbit.yaw.sin_cos();
-    let (sp, cp) = orbit.pitch.sin_cos();
-    let position = Vec3::new(cp * sy, sp, cp * cy) * orbit.distance;
-    for mut transform in &mut cameras {
-        *transform = Transform::from_translation(position).looking_at(Vec3::ZERO, Vec3::Y);
     }
 }

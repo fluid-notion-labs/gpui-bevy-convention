@@ -34,7 +34,8 @@ pub struct CommitDiff {
     pub subject: String,
     pub author: String,
     pub files: Vec<FileDiff>,
-    /// Total changed files, including any past MAX_FILES.
+    /// Number of changed files (= files.len(); kept separate in case a
+    /// file cap is ever added).
     pub total_files: usize,
 }
 
@@ -107,8 +108,6 @@ impl GitLog {
                 .diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), Some(&mut options))?;
 
         let mut files = Vec::new();
-        let mut total_files = 0usize;
-        let mut total = 0usize;
         for index in 0..diff.deltas().len() {
             let delta = diff.get_delta(index).ok_or_else(|| anyhow::anyhow!("delta {index} missing"))?;
             let path = delta
@@ -148,15 +147,14 @@ impl GitLog {
                     }
                 }
             }
-            total += file.added + file.removed;
             files.push(file);
         }
         Ok(CommitDiff {
             short,
             subject,
             author,
+            total_files: files.len(),
             files,
-            total_files,
         })
     }
 }

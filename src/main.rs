@@ -50,8 +50,10 @@ fn main() {
             origin: Default::default(),
             size: size(px(1100.0), px(750.0)),
         };
-        let repo_path = std::env::var("REPO_PATH")
-            .unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+        // Repo comes from the first CLI arg, then REPO_PATH, then this repo.
+        let repo_path = std::env::args().nth(1)
+            .or_else(|| std::env::var("REPO_PATH").ok())
+            .unwrap_or_else(|| env!("CARGO_MANIFEST_DIR").to_string());
         let repo_name = repo_path
             .rsplit('/')
             .find(|part| !part.is_empty())

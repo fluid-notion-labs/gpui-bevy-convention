@@ -22,7 +22,7 @@ use gpui::{
     DispatchPhase, IntoElement,
     MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
     Pixels, PlatformInput, Point, Render, ScrollWheelEvent, SharedString, Size, Styled,
-    TextureWindowOptions, Window, WindowBounds, WindowHandle, WindowOptions,
+    TextureWindowOptions, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
 };
 use gpui_wgpu::{GpuContext, GpuContextConfig, wgpu};
 
@@ -50,14 +50,23 @@ fn main() {
             origin: Default::default(),
             size: size(px(1100.0), px(750.0)),
         };
+        let repo_path = std::env::var("REPO_PATH")
+            .unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+        let repo_name = repo_path
+            .rsplit('/')
+            .find(|part| !part.is_empty())
+            .unwrap_or("repo");
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(format!("git canvas — {repo_name}").into()),
+                    appears_transparent: false,
+                    traffic_light_position: None,
+                }),
                 ..Default::default()
             },
             |_, cx| {
-                let repo_path = std::env::var("REPO_PATH")
-                    .unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
                 let git = match GitLog::open(std::path::Path::new(&repo_path)) {
                     Ok(log) => Some(log),
                     Err(error) => {
@@ -140,7 +149,10 @@ struct FileCard {
 }
 
 impl Render for FileCard {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        // Active tint: the host calls set_texture_active on click, so the
+        // focused panel's border lights up.
+        let active = window.is_window_active();
         div()
             .id("card")
             .w_full()
@@ -149,14 +161,17 @@ impl Render for FileCard {
             .flex_col()
             .rounded_md()
             .border_1()
-            .border_color(rgb(0x313244))
+            .border_color(rgb(if active { 0x89b4fa } else { 0x313244 }))
             .bg(rgb(0x181825))
             .hover(|style| style.bg(rgb(0x1e1e2e)))
             .overflow_hidden()
-            // header: path + stats
+            // header: path + stats, separated by a hairline
             .child(
                 div()
                     .pb_2()
+                    .mb_2()
+                    .border_b_1()
+                    .border_color(rgb(0x313244))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -403,6 +418,26 @@ impl CanvasWindow {
         }
     }
 
+    /// Click-to-focus: drives the focused panel's active tint.
+    fn set_focused(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        if self.focused == index {
+            return;
+        }
+        for (target, active) in [(self.focused, false), (index, true)] {
+            let Some(target) = target else { continue };
+            let Some(handle) = self.panels[target].window.clone() else {
+                continue;
+            };
+            let handle: AnyWindowHandle = handle.into();
+            handle
+                .update(cx, |_, panel_window, cx| {
+                    panel_window.set_texture_active(active, cx)
+                })
+                .ok();
+        }
+        self.focused = index;
+    }
+
     fn forward(&self, index: usize, input: PlatformInput, cx: &mut App) -> DispatchEventResult {
         let Some(handle) = self.panels[index].window else {
             return DispatchEventResult::default();
@@ -480,7 +515,7 @@ impl CanvasWindow {
                         return;
                     }
                     let hit = this.panel_at(canvas_origin, event.position);
-                    this.focused = hit;
+                    this.set_focused(hit, cx);
                     let Some(index) = hit else { return };
                     let panel_bounds = this.panel_bounds(index, canvas_origin);
                     let mut event = event.clone();
@@ -639,6 +674,49 @@ impl Render for CanvasWindow {
                 .flex_1()),
             );
 
+        // Status chips (top of canvas area, right of the sidebar): panel
+        // counts + selected commit.
+        let commit_info = self
+            .selected
+            .as_ref()
+            .and_then(|id| self.commits.iter().find(|c| &c.id == id))
+            .map(|c| format!("{} · {}", c.short, c.subject));
+        let chips = div()
+            .absolute()
+            .top_2()
+            .left(px(SIDEBAR_WIDTH + 16.0))
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_1()
+            .child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(rgb(0x313244))
+                    .text_xs()
+                    .text_color(rgb(0xcdd6f4))
+                    .child(format!(
+                        "{open}/{total} panels · zoom {:.2} · scroll: zoom · middle-drag: pan · click: focus",
+                        self.zoom,
+                    )),
+            )
+            .children(commit_info.map(|info| {
+                div()
+                    .max_w(px(640.0))
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(rgb(0x1e1e2e))
+                    .border_1()
+                    .border_color(rgb(0x313244))
+                    .text_xs()
+                    .text_color(rgb(0xf9e2af))
+                    .truncate()
+                    .child(info)
+            }));
+
         // --- the infinite canvas: texture windows composited by paint ---
         // The canvas spans the whole window; the sidebar floats above it.
         let canvas_view = canvas(
@@ -659,21 +737,18 @@ impl Render for CanvasWindow {
             .bg(rgb(0x11111b))
             .child(canvas_view)
             .child(sidebar)
-            .child(
-                div()
-                    .absolute()
-                    .top_2()
-                    .left_2()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(rgb(0x313244))
-                    .text_xs()
-                    .text_color(rgb(0xcdd6f4))
-                    .child(format!(
-                        "{open}/{total} panels open · zoom {:.2} · scroll: zoom · middle-drag: pan",
-                        self.zoom,
-                    )),
-            )
+            .child(chips)
+            .when(total == 0, |root| {
+                root.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(rgb(0x6c7086))
+                        .child("select a commit — its files appear here"),
+                )
+            })
     }
 }

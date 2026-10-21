@@ -1,0 +1,680 @@
+//! A git history browser on an infinite canvas of texture windows.
+//!
+//! The commit list lives in the host window's sidebar. Every file touched
+//! by the selected commit becomes its own GPUI texture window: rendered
+//! through the normal pipeline into an offscreen texture, composited onto
+//! the canvas by the host (`Window::paint_texture_window`), sized to its
+//! content (`Window::measure_root` + `resize`), and culled when it scrolls
+//! far out of view. Zooming re-samples the textures on the GPU — text is
+//! never re-rasterized at the zoomed size, so zoomed-out panels stay
+//! readable thumbnails instead of mush.
+//!
+//! Controls: scroll zooms (around the cursor), middle-drag pans, clicking
+//! a commit rebuilds the panel grid. Based on the repackage's
+//! `infinite_canvas` example.
+
+use std::sync::Arc;
+
+use git::{CommitSummary, GitLog};
+use gpui::{
+    prelude::*, px, rgb, size, point, canvas, div, uniform_list, AnyWindowHandle, App,
+    Application, AvailableSpace, Bounds, ClickEvent, Context, DispatchEventResult,
+    DispatchPhase, IntoElement,
+    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    Pixels, PlatformInput, Point, Render, ScrollWheelEvent, SharedString, Size, Styled,
+    TextureWindowOptions, Window, WindowBounds, WindowHandle, WindowOptions,
+};
+use gpui_wgpu::{GpuContext, GpuContextConfig, wgpu};
+
+#[path = "../src/git.rs"]
+mod git;
+
+fn main() {
+    let _ = env_logger::try_init();
+
+    let config = GpuContextConfig::default().with_all_adapter_features(true);
+    // r600 (pre-GCN AMD, GL-only): the shared device must hide the storage
+    // buffers the driver reports for compute/fragment but cannot provide in
+    // the vertex stage. Auto-detected; R600_COMPAT=1/0 overrides.
+    let config = match gpui_bevy::r600_compat() {
+        true => config.with_constrained_limits(wgpu::Limits {
+            max_storage_buffers_per_shader_stage: 0,
+            ..Default::default()
+        }),
+        false => config,
+    };
+    let gpu_context = GpuContext::new(config);
+    let platform = gpui_linux::current_platform_with_gpu(gpu_context);
+
+    Application::with_platform(platform).run(|cx: &mut App| {
+        let bounds = Bounds {
+            origin: Default::default(),
+            size: size(px(1100.0), px(750.0)),
+        };
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            |_, cx| {
+                let repo_path = std::env::var("REPO_PATH")
+                    .unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+                let git = match GitLog::open(std::path::Path::new(&repo_path)) {
+                    Ok(log) => Some(log),
+                    Err(error) => {
+                        eprintln!("git: {error}");
+                        None
+                    }
+                };
+                let selected =
+                    git.as_ref().and_then(|log| log.commits.first().map(|c| c.id.clone()));
+                let commits = git.as_ref().map_or_else(Vec::new, |log| log.commits.clone());
+                cx.new(|cx| {
+                    let mut this = CanvasWindow {
+                        git,
+                        commits: Arc::new(commits),
+                        selected,
+                        panels: Vec::new(),
+                        // Start panels to the right of the floating sidebar.
+                        pan: point(px(SIDEBAR_WIDTH + GAP), px(20.0)),
+                        zoom: 1.0,
+                        hover: None,
+                        focused: None,
+                        dragging: None,
+                    };
+                    if let Some(id) = this.selected.clone() {
+                        this.load_commit(&id, cx);
+                    }
+                    this
+                })
+            },
+        )
+        .expect("failed to open window");
+
+        cx.activate(true);
+    });
+}
+
+// ---------------------------------------------------------------------------
+// layout
+// ---------------------------------------------------------------------------
+
+/// Sidebar width for the commit list.
+const SIDEBAR_WIDTH: f32 = 280.0;
+const COMMIT_ROW_HEIGHT: f32 = 46.0;
+const COMMIT_LINE_HEIGHT: f32 = 20.0;
+
+/// Canvas layout: file panels in a grid of fixed-width columns; panel
+/// heights come from `measure_root` (guessed from line counts until the
+/// panel is first opened), rows advance by the tallest panel.
+const COLUMNS: usize = 3;
+const PANEL_W: f32 = 440.0;
+const GAP: f32 = 24.0;
+/// Panels this far outside the viewport (canvas space) are closed.
+const CULL_MARGIN: f32 = 200.0;
+
+/// Rough height of a card before its texture window has been measured.
+const HEADER_H: f32 = 40.0;
+const LINE_H: f32 = 18.0;
+
+/// Max diff lines per panel. A panel's texture must stay within the
+/// GPU's max texture size (8192 on this HD 5770): at 18px per line plus
+/// header, 380 lines is the safe ceiling. Larger diffs are split across
+/// "path (part n/m)" panels — nothing is truncated.
+const MAX_PANEL_LINES: usize = 380;
+
+fn guess_height(lines: usize) -> f32 {
+    HEADER_H + lines as f32 * LINE_H + 8.0
+}
+
+// ---------------------------------------------------------------------------
+// the card: an ordinary view that doesn't know it lives in a texture window
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct FileCard {
+    path: String,
+    added: usize,
+    removed: usize,
+    /// (added, text) — context lines are skipped by the git model.
+    lines: Vec<(bool, String)>,
+}
+
+impl Render for FileCard {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("card")
+            .w_full()
+            .p_3()
+            .flex()
+            .flex_col()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(0x313244))
+            .bg(rgb(0x181825))
+            .hover(|style| style.bg(rgb(0x1e1e2e)))
+            .overflow_hidden()
+            // header: path + stats
+            .child(
+                div()
+                    .pb_2()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0xf9e2af))
+                            .truncate()
+                            .child(self.path.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .text_xs()
+                            .child(
+                                div()
+                                    .text_color(rgb(0xa6e3a1))
+                                    .child(format!("+{}", self.added)),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(0xf38ba8))
+                                    .child(format!("-{}", self.removed)),
+                            ),
+                    ),
+            )
+            // diff lines: the whole file, no truncation
+            .children(self.lines.iter().map(|(added, text)| {
+                div()
+                    .h(px(LINE_H))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .line_height(px(LINE_H))
+                    .text_color(if *added {
+                        rgb(0xa6e3a1)
+                    } else {
+                        rgb(0xf38ba8)
+                    })
+                    .truncate()
+                    .child(format!("{} {text}", if *added { "+" } else { "-" }))
+            }))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// the host: commit sidebar | infinite canvas of texture-window panels
+// ---------------------------------------------------------------------------
+
+/// One file panel's slot on the canvas.
+struct PanelSlot {
+    card: FileCard,
+    /// Canvas-space origin; laid out from measured sizes.
+    origin: Point<Pixels>,
+    /// Measured size, or the guess until the panel has been opened.
+    size: Size<Pixels>,
+    /// Open while the panel is near the viewport.
+    window: Option<WindowHandle<FileCard>>,
+}
+
+struct CanvasWindow {
+    git: Option<GitLog>,
+    /// Shared snapshot for the sidebar's uniform_list closure.
+    commits: Arc<Vec<CommitSummary>>,
+    selected: Option<String>,
+    panels: Vec<PanelSlot>,
+    pan: Point<Pixels>,
+    zoom: f32,
+    hover: Option<usize>,
+    /// Panel that received the last MouseDown (gets the MouseUp even if
+    /// the cursor moved away).
+    focused: Option<usize>,
+    /// Active middle-button drag: pointer position and pan at drag start.
+    dragging: Option<(Point<Pixels>, Point<Pixels>)>,
+}
+
+impl CanvasWindow {
+    /// Rebuilds the panel slots for a commit, splitting large diffs into
+    /// chunks that stay within the GPU's max texture size. Windows are
+    /// opened lazily by `sync_visibility` as the panels scroll into view.
+    fn load_commit(&mut self, id: &str, cx: &mut Context<Self>) {
+        for index in 0..self.panels.len() {
+            self.close_panel(index, cx);
+        }
+        self.panels.clear();
+        self.hover = None;
+        self.focused = None;
+        let diff = self.git.as_mut().and_then(|log| log.diff(id).cloned());
+        self.panels = diff.map_or_else(Vec::new, |diff| {
+            let mut panels = Vec::new();
+            for file in diff.files {
+                let parts = file.lines.len().div_ceil(MAX_PANEL_LINES);
+                for (part, chunk) in file.lines.chunks(MAX_PANEL_LINES).enumerate() {
+                    let path = if parts > 1 {
+                        format!("{} (part {}/{})", file.path, part + 1, parts)
+                    } else {
+                        file.path.clone()
+                    };
+                    panels.push(PanelSlot {
+                        card: FileCard {
+                            path,
+                            added: file.added,
+                            removed: file.removed,
+                            lines: chunk.to_vec(),
+                        },
+                        origin: point(px(0.0), px(0.0)),
+                        size: size(px(PANEL_W), px(guess_height(chunk.len()))),
+                        window: None,
+                    });
+                }
+            }
+            panels
+        });
+        self.layout();
+    }
+
+    /// Grid layout: fixed columns, row height from the tallest panel.
+    fn layout(&mut self) {
+        let mut y = px(0.0);
+        for row in self.panels.chunks_mut(COLUMNS) {
+            let row_height = row
+                .iter()
+                .map(|panel| panel.size.height)
+                .fold(px(0.0), Pixels::max);
+            for (column, panel) in row.iter_mut().enumerate() {
+                panel.origin = point(px((PANEL_W + GAP) * column as f32), y);
+            }
+            y += row_height + px(GAP);
+        }
+    }
+
+    fn panel_bounds(&self, index: usize, canvas_origin: Point<Pixels>) -> Bounds<Pixels> {
+        let panel = &self.panels[index];
+        Bounds {
+            origin: canvas_origin + self.pan + panel.origin * self.zoom,
+            size: panel.size.map(|length| length * self.zoom),
+        }
+    }
+
+    fn to_panel(&self, panel_bounds: Bounds<Pixels>, position: Point<Pixels>) -> Point<Pixels> {
+        (position - panel_bounds.origin) / self.zoom
+    }
+
+    fn panel_at(&self, canvas_origin: Point<Pixels>, position: Point<Pixels>) -> Option<usize> {
+        (0..self.panels.len()).rev().find(|&index| {
+            self.panels[index].window.is_some()
+                && self.panel_bounds(index, canvas_origin).contains(&position)
+        })
+    }
+
+    /// Opens panels near the viewport and closes panels far from it.
+    fn sync_visibility(
+        &mut self,
+        viewport: Size<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let keep = Bounds {
+            origin: point(px(-CULL_MARGIN), px(-CULL_MARGIN)),
+            size: size(
+                px(viewport.width.as_f32() + CULL_MARGIN * 2.0),
+                px(viewport.height.as_f32() + CULL_MARGIN * 2.0),
+            ),
+        };
+        let mut relayout = false;
+        for index in 0..self.panels.len() {
+            let visible = self.panel_bounds(index, Point::default()).intersects(&keep);
+            match (visible, self.panels[index].window.is_some()) {
+                (true, false) => {
+                    if self.open_panel(index, window, cx) {
+                        relayout = true;
+                    }
+                }
+                (false, true) => self.close_panel(index, cx),
+                _ => {}
+            }
+        }
+        if relayout {
+            self.layout();
+        }
+    }
+
+    /// Opens the panel's texture window and sizes it to its content.
+    /// Returns whether the measured size differs from the slot's size.
+    fn open_panel(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) -> bool {
+        let card = self.panels[index].card.clone();
+        let guess = self.panels[index].size;
+        let opened = cx.open_texture_window(
+            TextureWindowOptions {
+                size: guess,
+                scale_factor: window.scale_factor(),
+                ..TextureWindowOptions::default()
+            },
+            |_, cx| cx.new(|_| card),
+        );
+        let Ok(handle) = opened else {
+            return false;
+        };
+        self.panels[index].window = Some(handle);
+        self.fit_panel(index, cx)
+    }
+
+    /// Measures the panel at the column width and resizes its window to fit.
+    fn fit_panel(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        let Some(handle) = self.panels[index].window else {
+            return false;
+        };
+        let handle: AnyWindowHandle = handle.into();
+        let measured = handle
+            .update(cx, |_, panel_window, cx| {
+                let measured = panel_window.measure_root(
+                    size(
+                        AvailableSpace::Definite(px(PANEL_W)),
+                        AvailableSpace::MinContent,
+                    ),
+                    cx,
+                );
+                panel_window.resize(measured);
+                measured
+            })
+            .ok();
+        let Some(measured) = measured else {
+            return false;
+        };
+        let changed = self.panels[index].size != measured;
+        self.panels[index].size = measured;
+        changed
+    }
+
+    fn close_panel(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(handle) = self.panels[index].window.take() {
+            let handle: AnyWindowHandle = handle.into();
+            handle
+                .update(cx, |_, panel_window, _| panel_window.remove_window())
+                .ok();
+        }
+        if self.hover == Some(index) {
+            self.hover = None;
+        }
+        if self.focused == Some(index) {
+            self.focused = None;
+        }
+    }
+
+    fn forward(&self, index: usize, input: PlatformInput, cx: &mut App) -> DispatchEventResult {
+        let Some(handle) = self.panels[index].window else {
+            return DispatchEventResult::default();
+        };
+        let handle: AnyWindowHandle = handle.into();
+        handle
+            .update(cx, |_, panel_window, cx| panel_window.dispatch_event(input, cx))
+            .ok()
+            .unwrap_or_default()
+    }
+
+    /// Paints the visible panels onto the canvas and installs the input
+    /// routing (mouse events are remapped into panel space and forwarded).
+    fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        for index in 0..self.panels.len() {
+            let Some(handle) = self.panels[index].window else {
+                continue;
+            };
+            let panel_bounds = self.panel_bounds(index, bounds.origin);
+            if panel_bounds.intersects(&bounds) {
+                window.paint_texture_window(&handle.into(), panel_bounds, cx);
+            }
+        }
+
+        let this = cx.entity().downgrade();
+        let canvas_origin = bounds.origin;
+
+        window.on_mouse_event({
+            let this = this.clone();
+            move |event: &MouseMoveEvent, phase, _window, cx| {
+                if phase != DispatchPhase::Bubble {
+                    return;
+                }
+                this.update(cx, |this, cx| {
+                    if let Some((start, start_pan)) = this.dragging {
+                        this.pan = start_pan + (event.position - start);
+                        cx.notify();
+                        return;
+                    }
+                    let hit = this.panel_at(canvas_origin, event.position);
+                    if this.hover != hit {
+                        if let Some(previous) = this.hover {
+                            this.forward(
+                                previous,
+                                PlatformInput::MouseExited(MouseExitEvent {
+                                    position: event.position,
+                                    pressed_button: event.pressed_button,
+                                    modifiers: event.modifiers,
+                                }),
+                                cx,
+                            );
+                        }
+                        this.hover = hit;
+                    }
+                    if let Some(index) = hit {
+                        let panel_bounds = this.panel_bounds(index, canvas_origin);
+                        let mut event = event.clone();
+                        event.position = this.to_panel(panel_bounds, event.position);
+                        this.forward(index, PlatformInput::MouseMove(event), cx);
+                    }
+                })
+                .ok();
+            }
+        });
+
+        window.on_mouse_event({
+            let this = this.clone();
+            move |event: &MouseDownEvent, phase, _window, cx| {
+                if phase != DispatchPhase::Bubble {
+                    return;
+                }
+                this.update(cx, |this, cx| {
+                    if event.button == MouseButton::Middle {
+                        this.dragging = Some((event.position, this.pan));
+                        return;
+                    }
+                    let hit = this.panel_at(canvas_origin, event.position);
+                    this.focused = hit;
+                    let Some(index) = hit else { return };
+                    let panel_bounds = this.panel_bounds(index, canvas_origin);
+                    let mut event = event.clone();
+                    event.position = this.to_panel(panel_bounds, event.position);
+                    if !this
+                        .forward(index, PlatformInput::MouseDown(event), cx)
+                        .propagate
+                    {
+                        cx.stop_propagation();
+                    }
+                })
+                .ok();
+            }
+        });
+
+        window.on_mouse_event({
+            let this = this.clone();
+            move |event: &MouseUpEvent, phase, _window, cx| {
+                if phase != DispatchPhase::Bubble {
+                    return;
+                }
+                this.update(cx, |this, cx| {
+                    if event.button == MouseButton::Middle {
+                        this.dragging = None;
+                        return;
+                    }
+                    let Some(index) = this.focused else { return };
+                    let panel_bounds = this.panel_bounds(index, canvas_origin);
+                    let mut event = event.clone();
+                    event.position = this.to_panel(panel_bounds, event.position);
+                    this.forward(index, PlatformInput::MouseUp(event), cx);
+                })
+                .ok();
+            }
+        });
+
+        // Plain scroll zooms, anchored at the cursor; panning is middle-drag.
+        window.on_mouse_event({
+            move |event: &ScrollWheelEvent, phase, _window, cx| {
+                if phase != DispatchPhase::Bubble {
+                    return;
+                }
+                this.update(cx, |this, cx| {
+                    let delta = event.delta.pixel_delta(px(20.0));
+                    let old_zoom = this.zoom;
+                    this.zoom = (old_zoom * 1.1f32.powf(delta.y.as_f32() / 20.0)).clamp(0.05, 8.0);
+                    let cursor = event.position - canvas_origin;
+                    let canvas_point = (cursor - this.pan) / old_zoom;
+                    this.pan = cursor - canvas_point * this.zoom;
+                    cx.notify();
+                })
+                .ok();
+            }
+        });
+    }
+}
+
+impl Render for CanvasWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_visibility(window.viewport_size(), window, cx);
+        let open = self.panels.iter().filter(|p| p.window.is_some()).count();
+        let total = self.panels.len();
+        let commits = self.commits.clone();
+        let selected = self.selected.clone();
+        let view = cx.entity();
+        let this = cx.entity().downgrade();
+
+        // --- left: commit sidebar (virtualized) ---
+        // The sidebar is painted after the canvas so panel textures slide
+        // underneath it instead of over it (sprites aren't clipped to the
+        // canvas element's bounds).
+        let sidebar = div()
+            .absolute()
+            .left_0()
+            .top_0()
+            .bottom_0()
+            .w(px(SIDEBAR_WIDTH))
+            .flex()
+            .flex_col()
+            .bg(rgb(0x181825))
+            .border_r_1()
+            .border_color(rgb(0x313244))
+            .overflow_hidden()
+            .child(
+                div()
+                    .p_2()
+                    .text_xs()
+                    .text_color(rgb(0xa6adc8))
+                    .child(format!("commits ({})", commits.len())),
+            )
+            .child(
+                div().pt_1().px_1().flex_1().flex().flex_col().child(
+                uniform_list("commit-list", commits.len(), {
+                    let commits = commits.clone();
+                    let selected = selected.clone();
+                    let view = view.clone();
+                    move |range, _, _| {
+                        range
+                            .map(|i| {
+                                let commit = &commits[i];
+                                let is_selected =
+                                    selected.as_deref() == Some(commit.id.as_str());
+                                div()
+                                    .id(SharedString::from(format!("commit-{}", commit.id)))
+                                    .h(px(COMMIT_ROW_HEIGHT))
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .justify_center()
+                                    .px_3()
+                                    .overflow_hidden()
+                                    .cursor_pointer()
+                                    .bg(if is_selected {
+                                        rgb(0x45475a)
+                                    } else {
+                                        rgb(0x181825)
+                                    })
+                                    .hover(move |style| {
+                                        if is_selected {
+                                            style
+                                        } else {
+                                            style.bg(rgb(0x313244))
+                                        }
+                                    })
+                                    .on_click({
+                                        let id = commit.id.clone();
+                                        let view = view.clone();
+                                        move |_: &ClickEvent, _, cx: &mut App| {
+                                            view.update(cx, |this, cx| {
+                                                this.selected = Some(id.clone());
+                                                this.load_commit(&id, cx);
+                                                cx.notify();
+                                            });
+                                        }
+                                    })
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .line_height(px(COMMIT_LINE_HEIGHT))
+                                            .text_color(rgb(0x89b4fa))
+                                            .truncate()
+                                            .child(commit.short.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .line_height(px(COMMIT_LINE_HEIGHT))
+                                            .text_color(rgb(0xcdd6f4))
+                                            .truncate()
+                                            .child(commit.subject.clone()),
+                                    )
+                            })
+                            .collect()
+                    }
+                })
+                .flex_1()),
+            );
+
+        // --- the infinite canvas: texture windows composited by paint ---
+        // The canvas spans the whole window; the sidebar floats above it.
+        let canvas_view = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, cx| {
+                this.update(cx, |this, cx| this.paint(bounds, window, cx))
+                    .ok();
+            },
+        )
+        .size_full()
+        .bg(rgb(0x11111b));
+
+        div()
+            .id("root")
+            .relative()
+            .w_full()
+            .h_full()
+            .bg(rgb(0x11111b))
+            .child(canvas_view)
+            .child(sidebar)
+            .child(
+                div()
+                    .absolute()
+                    .top_2()
+                    .left_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(rgb(0x313244))
+                    .text_xs()
+                    .text_color(rgb(0xcdd6f4))
+                    .child(format!(
+                        "{open}/{total} panels open · zoom {:.2} · scroll: zoom · middle-drag: pan",
+                        self.zoom,
+                    )),
+            )
+    }
+}

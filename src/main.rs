@@ -22,8 +22,10 @@ use gpui::{
     DispatchPhase, IntoElement,
     MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
     Pixels, PlatformInput, Point, Render, ScrollWheelEvent, SharedString, Size, Styled,
-    TextureWindowOptions, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
+    TextureWindowOptions, Window, WindowBounds, WindowDecorations,
+    WindowHandle, WindowOptions,
 };
+use gpui_component::{TitleBar, theme};
 use gpui_wgpu::{GpuContext, GpuContextConfig, wgpu};
 
 mod git;
@@ -46,6 +48,10 @@ fn main() {
     let platform = gpui_linux::current_platform_with_gpu(gpu_context);
 
     Application::with_platform(platform).run(|cx: &mut App| {
+        // Window dressing: initialise the kit's theme (dark, matching the
+        // app palette) so the client-side TitleBar renders right.
+        theme::init(cx);
+        theme::Theme::change(theme::ThemeMode::Dark, None, cx);
         let bounds = Bounds {
             origin: Default::default(),
             size: size(px(1100.0), px(750.0)),
@@ -61,12 +67,10 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(format!("git canvas — {repo_name}").into()),
-                    appears_transparent: false,
-                    traffic_light_position: None,
-                }),
-                ..Default::default()
+                // The TitleBar element draws itself and moves the window via
+                // start_window_move, so the compositor must not add its own.
+                window_decorations: Some(WindowDecorations::Client),
+                ..TitleBar::window_options()
             },
             |_, cx| {
                 let git = match GitLog::open(std::path::Path::new(&repo_path)) {
@@ -81,6 +85,7 @@ fn main() {
                 let commits = git.as_ref().map_or_else(Vec::new, |log| log.commits.clone());
                 cx.new(|cx| {
                     let mut this = CanvasWindow {
+                        title: format!("git canvas — {repo_name}"),
                         git,
                         commits: Arc::new(commits),
                         selected,
@@ -237,6 +242,8 @@ struct PanelSlot {
 }
 
 struct CanvasWindow {
+    /// Shown in the client-side title bar.
+    title: String,
     git: Option<GitLog>,
     /// Shared snapshot for the sidebar's uniform_list closure.
     commits: Arc<Vec<CommitSummary>>,
@@ -731,11 +738,12 @@ impl Render for CanvasWindow {
         .size_full()
         .bg(rgb(0x11111b));
 
-        div()
+        let body = div()
             .id("root")
             .relative()
+            .flex_1()
+            .min_h_0()
             .w_full()
-            .h_full()
             .bg(rgb(0x11111b))
             .child(canvas_view)
             .child(sidebar)
@@ -751,6 +759,25 @@ impl Render for CanvasWindow {
                         .text_color(rgb(0x6c7086))
                         .child("select a commit — its files appear here"),
                 )
-            })
+            });
+
+        // Window dressing: client-side titlebar — drag to move, double-click
+        // to zoom, min/max/close buttons (all from the kit's TitleBar).
+        div()
+            .id("window")
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(rgb(0x11111b))
+            .child(
+                TitleBar::new().child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(0xa6adc8))
+                        .truncate()
+                        .child(self.title.clone()),
+                ),
+            )
+            .child(body)
     }
 }

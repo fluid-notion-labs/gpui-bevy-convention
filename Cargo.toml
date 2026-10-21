@@ -39,6 +39,10 @@ env_logger = "0.11"
 gpui_wgpu = { package = "gpui-wgpu-gpui-unofficial", path = "../../vendor/gpui-unofficial/crates/gpui_wgpu" }
 gpui_linux = { package = "gpui-linux-gpui-unofficial", path = "../../vendor/gpui-unofficial/crates/gpui_linux" }
 
+# L1: window dressing (client-side titlebar). gpui-kit is retargeted to
+# the same L0 repackage via its own workspace path deps.
+gpui_component = { package = "gpui-component", path = "../../vendor/gpui-kit/crates/component" }
+
 [patch.crates-io]
 # r600 compatibility patches (this machine: HD 5770, GL-only, no Vulkan,
 # 0 vertex-stage storage blocks). Same stack mbed uses — see

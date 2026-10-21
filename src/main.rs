@@ -68,7 +68,7 @@ fn main() {
                 let selected =
                     git.as_ref().and_then(|log| log.commits.first().map(|c| c.id.clone()));
                 let commits = git.as_ref().map_or_else(Vec::new, |log| log.commits.clone());
-                cx.new(|_| {
+                cx.new(|cx| {
                     let mut this = CanvasWindow {
                         git,
                         commits: Arc::new(commits),
@@ -82,7 +82,7 @@ fn main() {
                         dragging: None,
                     };
                     if let Some(id) = this.selected.clone() {
-                        this.load_commit(&id);
+                        this.load_commit(&id, cx);
                     }
                     this
                 })
@@ -115,6 +115,12 @@ const CULL_MARGIN: f32 = 200.0;
 /// Rough height of a card before its texture window has been measured.
 const HEADER_H: f32 = 40.0;
 const LINE_H: f32 = 18.0;
+
+/// Max diff lines per panel. A panel's texture must stay within the
+/// GPU's max texture size (8192 on this HD 5770): at 18px per line plus
+/// header, 380 lines is the safe ceiling. Larger diffs are split across
+/// "path (part n/m)" panels — nothing is truncated.
+const MAX_PANEL_LINES: usize = 380;
 
 fn guess_height(lines: usize) -> f32 {
     HEADER_H + lines as f32 * LINE_H + 8.0
@@ -230,31 +236,42 @@ struct CanvasWindow {
 }
 
 impl CanvasWindow {
-    /// Rebuilds the panel slots for a commit. Windows are opened lazily by
-    /// `sync_visibility` as the panels scroll into view.
-    fn load_commit(&mut self, id: &str) {
-        let diff = self.git.as_mut().and_then(|log| log.diff(id).cloned());
-        self.panels = diff.map_or_else(Vec::new, |diff| {
-            diff.files
-                .into_iter()
-                .map(|file| {
-                    let height = guess_height(file.lines.len());
-                    PanelSlot {
-                        card: FileCard {
-                            path: file.path,
-                            added: file.added,
-                            removed: file.removed,
-                            lines: file.lines,
-                        },
-                        origin: point(px(0.0), px(0.0)),
-                        size: size(px(PANEL_W), px(height)),
-                        window: None,
-                    }
-                })
-                .collect()
-        });
+    /// Rebuilds the panel slots for a commit, splitting large diffs into
+    /// chunks that stay within the GPU's max texture size. Windows are
+    /// opened lazily by `sync_visibility` as the panels scroll into view.
+    fn load_commit(&mut self, id: &str, cx: &mut Context<Self>) {
+        for index in 0..self.panels.len() {
+            self.close_panel(index, cx);
+        }
+        self.panels.clear();
         self.hover = None;
         self.focused = None;
+        let diff = self.git.as_mut().and_then(|log| log.diff(id).cloned());
+        self.panels = diff.map_or_else(Vec::new, |diff| {
+            let mut panels = Vec::new();
+            for file in diff.files {
+                let parts = file.lines.len().div_ceil(MAX_PANEL_LINES);
+                for (part, chunk) in file.lines.chunks(MAX_PANEL_LINES).enumerate() {
+                    let path = if parts > 1 {
+                        format!("{} (part {}/{})", file.path, part + 1, parts)
+                    } else {
+                        file.path.clone()
+                    };
+                    panels.push(PanelSlot {
+                        card: FileCard {
+                            path,
+                            added: file.added,
+                            removed: file.removed,
+                            lines: chunk.to_vec(),
+                        },
+                        origin: point(px(0.0), px(0.0)),
+                        size: size(px(PANEL_W), px(guess_height(chunk.len()))),
+                        window: None,
+                    });
+                }
+            }
+            panels
+        });
         self.layout();
     }
 
@@ -594,7 +611,7 @@ impl Render for CanvasWindow {
                                         move |_: &ClickEvent, _, cx: &mut App| {
                                             view.update(cx, |this, cx| {
                                                 this.selected = Some(id.clone());
-                                                this.load_commit(&id);
+                                                this.load_commit(&id, cx);
                                                 cx.notify();
                                             });
                                         }

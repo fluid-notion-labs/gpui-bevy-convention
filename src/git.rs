@@ -12,7 +12,6 @@ pub struct CommitSummary {
     pub id: String,
     pub short: String,
     pub subject: String,
-    pub author: String,
 }
 
 #[derive(Clone)]
@@ -24,15 +23,11 @@ pub struct FileDiff {
     pub lines: Vec<(bool, String)>,
 }
 
+/// All changed files of a commit. Header metadata (subject, author) is
+/// shown by the sidebar's commit list; the canvas only needs the files.
 #[derive(Clone)]
 pub struct CommitDiff {
-    pub short: String,
-    pub subject: String,
-    pub author: String,
     pub files: Vec<FileDiff>,
-    /// Number of changed files (= files.len(); kept separate in case a
-    /// file cap is ever added).
-    pub total_files: usize,
 }
 
 pub struct GitLog {
@@ -54,7 +49,6 @@ impl GitLog {
                 id: commit.id().to_string(),
                 short: short_id(&commit),
                 subject: commit.summary().ok().flatten().unwrap_or("").to_string(),
-                author: commit.author().name().unwrap_or("").to_string(),
             });
         }
         if commits.is_empty() {
@@ -79,22 +73,16 @@ impl GitLog {
     fn compute_diff(&self, id: &str) -> CommitDiff {
         match self.compute_diff_inner(id) {
             Ok(diff) => diff,
-            Err(error) => CommitDiff {
-                short: id.chars().take(7).collect(),
-                subject: format!("diff failed: {error}"),
-                author: String::new(),
-                files: Vec::new(),
-                total_files: 0,
-            },
+            Err(error) => {// A failed diff shows up as a commit with no files; the error
+                // is logged once here.
+                eprintln!("git: diff {id} failed: {error}");
+                CommitDiff { files: Vec::new() }
+            }
         }
     }
 
     fn compute_diff_inner(&self, id: &str) -> anyhow::Result<CommitDiff> {
         let commit = self.repo.find_commit(Oid::from_str(id)?)?;
-        let short = short_id(&commit);
-        let subject = commit.summary().ok().flatten().unwrap_or("").to_string();
-        let author = commit.author().name().unwrap_or("").to_string();
-
         let tree = commit.tree()?;
         let parent_tree = commit.parent(0).ok().and_then(|parent| parent.tree().ok());
         let mut options = git2::DiffOptions::new();
@@ -140,13 +128,7 @@ impl GitLog {
             }
             files.push(file);
         }
-        Ok(CommitDiff {
-            short,
-            subject,
-            author,
-            total_files: files.len(),
-            files,
-        })
+        Ok(CommitDiff { files })
     }
 }
 

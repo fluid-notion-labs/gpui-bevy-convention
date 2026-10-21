@@ -47,7 +47,9 @@ fn main() {
     let gpu_context = GpuContext::new(config);
     let platform = gpui_linux::current_platform_with_gpu(gpu_context);
 
-    Application::with_platform(platform).run(|cx: &mut App| {
+    Application::with_platform(platform)
+        .with_assets(gpui_kit_assets::AllAssets)
+        .run(|cx: &mut App| {
         // Window dressing: initialise the kit's theme (dark, matching the
         // app palette) so the client-side TitleBar renders right.
         theme::init(cx);

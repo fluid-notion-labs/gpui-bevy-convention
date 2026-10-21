@@ -783,6 +783,7 @@ dependencies = [
  "git2",
  "gpui-bevy",
  "gpui-component",
+ "gpui-kit-assets",
  "gpui-linux-gpui-unofficial",
  "gpui-unofficial",
  "gpui-wgpu-gpui-unofficial",

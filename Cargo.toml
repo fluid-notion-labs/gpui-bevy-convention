@@ -42,6 +42,9 @@ gpui_linux = { package = "gpui-linux-gpui-unofficial", path = "../../vendor/gpui
 # L1: window dressing (client-side titlebar). gpui-kit is retargeted to
 # the same L0 repackage via its own workspace path deps.
 gpui_component = { package = "gpui-component", path = "../../vendor/gpui-kit/crates/component" }
+# The kit's embedded icon catalog — must be registered as the app's asset
+# source or the titlebar/pane button icons render as blanks.
+gpui_kit_assets = { package = "gpui-kit-assets", path = "../../vendor/gpui-kit/crates/assets" }
 
 [patch.crates-io]
 # r600 compatibility patches (this machine: HD 5770, GL-only, no Vulkan,

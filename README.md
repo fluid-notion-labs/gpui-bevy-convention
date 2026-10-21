@@ -1,0 +1,31 @@
+# gpui-bevy-spike
+
+One wgpu device, two renderers: **gpui owns the window and event loop;
+bevy runs headless**, adopting gpui's device via
+`RenderCreation::Manual`, renders its camera into an offscreen `Image`,
+and the frame's texture view is shown through the fork's `surface()`
+element (`SurfaceSource::Texture`) — no CPU readback.
+
+This repo is the **authoritative home of the bevy + gpui-wgpu + r600
+patch stack**: branch pins, upgrade state, and how the forks, vendor
+checkouts, and consumer apps connect.
+
+- Patch stack reference (diagram + branch table): [`docs/patch-stack.md`](docs/patch-stack.md)
+- r600 fork details & app-level workarounds: `research/r600-bevy/index.md` (explorations)
+- gpui-bevy integration decision: `research/prime-agent/app/gp.md` (explorations)
+
+## Layout
+
+- `viewport/` — `bevy-viewport` library: headless bevy on gpui's wgpu
+  device, exposed as a gpui element (`src/lib.rs` is the glue; the
+  place bevy-version churn lands).
+- `src/main.rs` — the app: infinite canvas of cards (bevy viewport
+  card, git commit list, diff pane via libgit2).
+- `viewport/examples/transparent_cubes.rs` — 100-cube helix demo with
+  inspector panel.
+
+## Status
+
+bevy **0.20.0** / wgpu **30.0.1** / gpui-unofficial textured @ wgpu 30.
+Fork branches: `bevy-r600@r600-0.20.0`, `wgpu-r600@r600-30.0.1`.
+Compiles clean; not yet runtime-tested on the r600 machine.

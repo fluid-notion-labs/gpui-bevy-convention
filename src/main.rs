@@ -74,7 +74,8 @@ fn main() {
                         commits: Arc::new(commits),
                         selected,
                         panels: Vec::new(),
-                        pan: point(px(0.0), px(0.0)),
+                        // Start panels to the right of the floating sidebar.
+                        pan: point(px(SIDEBAR_WIDTH + GAP), px(20.0)),
                         zoom: 1.0,
                         hover: None,
                         focused: None,
@@ -99,7 +100,8 @@ fn main() {
 
 /// Sidebar width for the commit list.
 const SIDEBAR_WIDTH: f32 = 280.0;
-const COMMIT_ROW_HEIGHT: f32 = 34.0;
+const COMMIT_ROW_HEIGHT: f32 = 46.0;
+const COMMIT_LINE_HEIGHT: f32 = 20.0;
 
 /// Canvas layout: file panels in a grid of fixed-width columns; panel
 /// heights come from `measure_root` (guessed from line counts until the
@@ -111,7 +113,7 @@ const GAP: f32 = 24.0;
 const CULL_MARGIN: f32 = 200.0;
 
 /// Rough height of a card before its texture window has been measured.
-const HEADER_H: f32 = 30.0;
+const HEADER_H: f32 = 40.0;
 const LINE_H: f32 = 18.0;
 
 fn guess_height(lines: usize) -> f32 {
@@ -136,7 +138,7 @@ impl Render for FileCard {
         div()
             .id("card")
             .w_full()
-            .p_2()
+            .p_3()
             .flex()
             .flex_col()
             .rounded_md()
@@ -148,7 +150,7 @@ impl Render for FileCard {
             // header: path + stats
             .child(
                 div()
-                    .pb_1()
+                    .pb_2()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -530,14 +532,21 @@ impl Render for CanvasWindow {
         let this = cx.entity().downgrade();
 
         // --- left: commit sidebar (virtualized) ---
+        // The sidebar is painted after the canvas so panel textures slide
+        // underneath it instead of over it (sprites aren't clipped to the
+        // canvas element's bounds).
         let sidebar = div()
+            .absolute()
+            .left_0()
+            .top_0()
+            .bottom_0()
             .w(px(SIDEBAR_WIDTH))
-            .h_full()
             .flex()
             .flex_col()
             .bg(rgb(0x181825))
             .border_r_1()
             .border_color(rgb(0x313244))
+            .overflow_hidden()
             .child(
                 div()
                     .p_2()
@@ -565,6 +574,7 @@ impl Render for CanvasWindow {
                                     .flex_col()
                                     .justify_center()
                                     .px_3()
+                                    .overflow_hidden()
                                     .cursor_pointer()
                                     .bg(if is_selected {
                                         rgb(0x45475a)
@@ -592,13 +602,17 @@ impl Render for CanvasWindow {
                                     .child(
                                         div()
                                             .text_xs()
+                                            .line_height(px(COMMIT_LINE_HEIGHT))
                                             .text_color(rgb(0x89b4fa))
+                                            .truncate()
                                             .child(commit.short.clone()),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
+                                            .line_height(px(COMMIT_LINE_HEIGHT))
                                             .text_color(rgb(0xcdd6f4))
+                                            .truncate()
                                             .child(commit.subject.clone()),
                                     )
                             })
@@ -609,6 +623,7 @@ impl Render for CanvasWindow {
             );
 
         // --- the infinite canvas: texture windows composited by paint ---
+        // The canvas spans the whole window; the sidebar floats above it.
         let canvas_view = canvas(
             |_, _, _| {},
             move |bounds, _, window, cx| {
@@ -616,18 +631,17 @@ impl Render for CanvasWindow {
                     .ok();
             },
         )
-        .flex_1()
-        .h_full()
+        .size_full()
         .bg(rgb(0x11111b));
 
         div()
             .id("root")
-            .flex()
+            .relative()
             .w_full()
             .h_full()
             .bg(rgb(0x11111b))
-            .child(sidebar)
             .child(canvas_view)
+            .child(sidebar)
             .child(
                 div()
                     .absolute()

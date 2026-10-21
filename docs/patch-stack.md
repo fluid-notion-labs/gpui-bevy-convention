@@ -22,10 +22,10 @@ Apps (pa-gpui, future consumers) depend on L0–L2 and never see L3.
 When this machine gets a Vulkan-capable GPU, the sidecar is deleted and
 apps go stock crates.io bevy + mirror gpui.
 
-Open: L0 version — stay at 1.20.0-pre (validated, current) vs
-forward-port the textured stack to the mirror's 1.24.1-pre (fresh
-engine, ~30% strict rejects per patchstack). Lean: 1.20.0-pre now,
-1.24 forward-port as first scheduled item after the L2 extraction.
+L0 version decided 2026-10-21: stay at 1.20.0-pre (validated, current).
+The 1.24.1-pre forward-port of the textured stack is scheduled after
+the L2 extraction (~30% strict rejects per patchstack). Bevy is a
+separate axis — already at 0.20.0, latest release.
 
 ```mermaid
 flowchart LR

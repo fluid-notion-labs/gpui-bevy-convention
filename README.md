@@ -10,6 +10,12 @@ This repo is the **authoritative home of the bevy + gpui-wgpu + r600
 patch stack**: branch pins, upgrade state, and how the forks, vendor
 checkouts, and consumer apps connect.
 
+It is also the **launchpad for new repos**: everything needed to start
+a new app is known here — the layering (L0–L3), the working examples,
+and the proven runtime configuration. New apps begin in this workspace,
+inherit the stack by reference, and spin out when they earn their own
+repo.
+
 - Patch stack reference (diagram + branch table): [`docs/patch-stack.md`](docs/patch-stack.md)
 - r600 fork details & app-level workarounds: `research/r600-bevy/index.md` (explorations)
 - gpui-bevy integration decision: `research/prime-agent/app/gp.md` (explorations)

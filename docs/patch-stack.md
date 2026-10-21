@@ -95,7 +95,7 @@ flowchart LR
 | bevy-r600 | `r600-0.20.0` | v0.20.0 | Same three, ported (shadow fix lives in 0.20's `.wesl` rename of the shader) |
 | wgpu-r600 | `r600-29.0.4` | v29.0.4 | naga: no `GL_EXT_texture_shadow_lod`; GLES program-binary disk cache + diagnostics + timing logs + compute-skip |
 | wgpu-r600 | `r600-30.0.1` | v30.0.1 | Same five, ported (0.20-era conflicts: `translate_shader` source-string shape + Passthrough branch, `PROGRAM_BINARY` bit moved past 0.20's NORM16 caps) |
-| gpui-unofficial | `textured` | gpui 1.20.0-pre | Texture windows, `SurfaceSource::Texture`, GL gate fix, `with_constrained_limits`; wgpu pins now 30.0.1 |
+| gpui-unofficial | `textured` | gpui 1.20.0-pre | Texture windows, `SurfaceSource::Texture`, GL gate fix, `with_constrained_limits`; wgpu pins now 30.0.1. The zed#textured delta (base 52b2927a1b, 10 patches incl. milestone 3 hosting, `measure_root`, infinite-canvas example, pure-GPU compositing) is patchstacked via `research/gpui-textured/patches.json`; our own deltas (GL gate, TextLayout split, surface element, GpuContextConfig, wgpu 30 bump) sit as plain commits on top |
 
 ## Rules
 

@@ -44,7 +44,6 @@ use bevy::{
         RenderApp,
     },
     window::{ExitCondition, WindowPlugin},
-    winit::WinitPlugin,
 };
 use gpui::{
     prelude::*,
@@ -389,7 +388,6 @@ impl EmbeddedBevy {
                     ),
                     ..default()
                 })
-                .disable::<WinitPlugin>()
                 .disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>()
                 // The embedding app typically owns logging; bevy's LogPlugin
                 // fails to install if a global logger already exists.

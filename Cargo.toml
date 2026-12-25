@@ -20,15 +20,9 @@ members = ["gpui-bevy"]
 [dependencies]
 gpui-bevy = { path = "gpui-bevy" }
 bevy = { version = "0.20.0", default-features = false, features = [
-    "2d",
-    "3d",
-    "ui",
-    "bevy_asset",
-    "bevy_winit",
+    "3d_bevy_render",
+    "default_app",
     "multi_threaded",
-    "tonemapping_luts",
-    "x11",
-    "wayland",
 ] }
 
 gpui = { package = "gpui-unofficial", git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "ab1ed4dd35a1e980372e3eccd9df4a011062b959", features = ["wgpu"] }

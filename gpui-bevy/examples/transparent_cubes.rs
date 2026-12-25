@@ -23,19 +23,12 @@ use gpui::{
 };
 use gpui_wgpu::{GpuContext, GpuContextConfig};
 
-use gpui_bevy::{r600_compat, InputEvent, Viewport, ViewportOptions};
+use gpui_bevy::{InputEvent, Viewport, ViewportOptions};
 
 fn main() {
     let _ = env_logger::try_init();
 
     let config = GpuContextConfig::default().with_all_adapter_features(true);
-    let config = match r600_compat() {
-        true => config.with_constrained_limits(gpui_wgpu::wgpu::Limits {
-            max_storage_buffers_per_shader_stage: 0,
-            ..Default::default()
-        }),
-        false => config,
-    };
     let gpu_context = GpuContext::new(config);
     let platform = gpui_linux::current_platform_with_gpu(gpu_context.clone());
 
@@ -73,9 +66,7 @@ fn main() {
 
         let viewport = Viewport::new(
             &gpu_context,
-            ViewportOptions {
-                r600_compat: r600_compat(),
-            },
+            ViewportOptions {},
             |app| {
                 app.insert_resource(SharedOrbit(orbit.clone()));
                 app.insert_resource(SharedControls(controls.clone()));

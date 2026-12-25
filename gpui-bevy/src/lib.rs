@@ -59,15 +59,9 @@ use gpui_wgpu::{GpuContext, wgpu};
 /// reports the element's real bounds.
 const INITIAL_SIZE: (u32, u32) = (320, 220);
 
-/// App-level options. The r600 flags exist for pre-GCN AMD GPUs (Mesa
-/// r600, GL-only); on anything modern leave them off.
+/// App-level options.
 #[derive(Clone, Copy, Default)]
-pub struct ViewportOptions {
-    /// Keep pipeline compilation synchronous and ignore SSAO compile
-    /// errors. Required on r600 (async compilation deadlocks the GLES
-    /// device lock); harmless but slightly slower elsewhere.
-    pub r600_compat: bool,
-}
+pub struct ViewportOptions {}
 
 /// Input forwarded from the viewport element to the app's handler.
 #[derive(Clone, Copy, Debug)]
@@ -106,7 +100,7 @@ impl Viewport {
     /// first gpui window's renderer fills it).
     pub fn new(
         gpu_context: &GpuContext,
-        options: ViewportOptions,
+        _options: ViewportOptions,
         configure: impl FnOnce(&mut BevyApp),
     ) -> anyhow::Result<Self> {
         let (device, queue, adapter_info, adapter, instance) = gpu_context
@@ -129,7 +123,6 @@ impl Viewport {
             adapter_info,
             adapter,
             instance,
-            options.r600_compat,
             configure,
         );
         Ok(Viewport(Rc::new(ViewportCore {
@@ -373,7 +366,6 @@ impl EmbeddedBevy {
         adapter_info: wgpu::AdapterInfo,
         adapter: wgpu::Adapter,
         instance: wgpu::Instance,
-        r600_compat: bool,
         configure: impl FnOnce(&mut BevyApp),
     ) -> Self {
         let mut app = BevyApp::new();
@@ -395,10 +387,6 @@ impl EmbeddedBevy {
                         RenderAdapter::new(adapter),
                         RenderInstance::new(instance),
                     ),
-                    // r600: async pipeline compilation deadlocks the GLES
-                    // backend's device lock. Harmless (slower first frame)
-                    // elsewhere.
-                    synchronous_pipeline_compilation: r600_compat,
                     ..default()
                 })
                 .disable::<WinitPlugin>()
@@ -407,22 +395,6 @@ impl EmbeddedBevy {
                 // fails to install if a global logger already exists.
                 .disable::<bevy::log::LogPlugin>(),
         );
-
-        if r600_compat {
-            // r600 GLSL rejects textureGatherOffset on shadow samplers, so
-            // SSAO pipelines fail to compile. SSAO is cosmetic; ignore its
-            // errors and keep rendering, quit on anything else (default).
-            app.insert_resource(bevy::render::error_handler::RenderErrorHandler(
-                |error, main_world, _| {
-                    if error.description.contains("ssao_") {
-                        bevy::render::error_handler::RenderErrorPolicy::Ignore
-                    } else {
-                        main_world.write_message(AppExit::error());
-                        bevy::render::error_handler::RenderErrorPolicy::StopRendering
-                    }
-                },
-            ));
-        }
 
         // The embedding app's scene systems and resources.
         configure(&mut app);
@@ -519,31 +491,6 @@ fn attach_target_to_camera(
                 .insert(RenderTarget::Image(target.0.clone().into()));
         }
     }
-}
-
-/// Detects a pre-GCN AMD GPU on the GL backend (Mesa r600, TeraScale
-/// family names). R600_COMPAT=1/0 overrides the detection.
-pub fn r600_compat() -> bool {
-    use std::sync::OnceLock;
-    static DETECTED: OnceLock<bool> = OnceLock::new();
-    if let Ok(forced) = std::env::var("R600_COMPAT") {
-        return forced == "1" || forced.eq_ignore_ascii_case("true");
-    }
-    *DETECTED.get_or_init(|| {
-        // A throwaway headless instance is fine for detection: we only
-        // enumerate adapter names, never create devices.
-        let instance = gpui_wgpu::WgpuContext::headless_instance();
-        const TERASCALE: [&str; 11] = [
-            "CEDAR", "PALM", "REDWOOD", "JUNIPER", "CYPRESS", "HEMLOCK", "BARTS", "TURKS",
-            "CAICOS", "SUMO", "CAULFIELD",
-        ];
-        gpui::block_on(instance.enumerate_adapters(wgpu::Backends::GL))
-            .iter()
-            .any(|adapter| {
-                let name = adapter.get_info().name.to_uppercase();
-                TERASCALE.iter().any(|family| name.contains(family))
-            })
-    })
 }
 
 // ---------------------------------------------------------------------------

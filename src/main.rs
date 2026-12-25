@@ -26,7 +26,7 @@ use gpui::{
     WindowHandle, WindowOptions,
 };
 use gpui_component::{Icon, IconName, TitleBar, theme};
-use gpui_wgpu::{GpuContext, GpuContextConfig, wgpu};
+use gpui_wgpu::{GpuContext, GpuContextConfig};
 
 mod git;
 
@@ -34,16 +34,6 @@ fn main() {
     let _ = env_logger::try_init();
 
     let config = GpuContextConfig::default().with_all_adapter_features(true);
-    // r600 (pre-GCN AMD, GL-only): the shared device must hide the storage
-    // buffers the driver reports for compute/fragment but cannot provide in
-    // the vertex stage. Auto-detected; R600_COMPAT=1/0 overrides.
-    let config = match gpui_bevy::r600_compat() {
-        true => config.with_constrained_limits(wgpu::Limits {
-            max_storage_buffers_per_shader_stage: 0,
-            ..Default::default()
-        }),
-        false => config,
-    };
     let gpu_context = GpuContext::new(config);
     let platform = gpui_linux::current_platform_with_gpu(gpu_context);
 

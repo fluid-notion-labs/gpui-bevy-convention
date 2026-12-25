@@ -20,8 +20,8 @@ integration decision).
 
 | Layer | Content | Form |
 |---|---|---|
-| L0 | gpui repackage: gpui-unofficial mirror closure + textured stack | vendored closure (`vendor/gpui-unofficial`), patchstack layers |
-| L1 | gpui-kit retarget | `vendor/gpui-kit`, path deps into L0 |
+| L0 | gpui repackage: gpui-unofficial mirror closure + textured stack | git-pinned closure (`fluid-notion-labs/gpui-unofficial`), patchstack layers |
+| L1 | gpui-kit retarget | `fluid-notion-labs/gpui-kit` git dep, same L0 rev |
 | L2 | bevy + `gpui-bevy` integration crate | ✅ extracted 2026-10-21: the old `viewport/` crate is now `gpui-bevy/` (device adoption, `RenderCreation::Manual`, surface handoff, viewport element); depends on L0–L1 only |
 | L3 | ~~r600 sidecar~~ **RETIRED** | ~~`[patch.crates.io]` stanzas (bevy-r600 / wgpu-r600), `R600_COMPAT`, app-level workarounds~~ — removed; archived in `*-disabled` branches |
 
@@ -54,7 +54,7 @@ flowchart LR
     end
 
     subgraph consumers["Consumers (apps)"]
-        SPIKE["gpui-bevy-spike<br/>bevy 0.20 / wgpu 30"]
+        SPIKE["gpui-bevy-convention<br/>bevy 0.20 / wgpu 30"]
         MBED["mbed<br/>bevy 0.19 / wgpu 29"]
         BILLIARDS["billiards<br/>bevy 0.19 / wgpu 29"]
         SCENEMCP["scene-mcp<br/>bevy 0.19 / wgpu 29"]

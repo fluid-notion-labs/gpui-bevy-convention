@@ -29,7 +29,7 @@ pins, remove `R600_COMPAT` from env/scripts/docs, restore stock
 crates.io bevy/wgpu/naga; drop app-level r600 workarounds that only
 exist for GLES):
 
-- [ ] gpui-bevy-spike — remove `bevy_r600`/`wgpu_r600` (and naga,
+- [ ] gpui-bevy-convention — remove `bevy_r600`/`wgpu_r600` (and naga,
       naga-types) patch stanzas from `Cargo.toml`; remove
       `r600_compat` option + R600 detection from
       `gpui-bevy/src/lib.rs` (L2 must not carry L3); update
@@ -68,7 +68,7 @@ Docs / memory:
       at this plan and the `-disabled` branches.
 - [ ] Context store — update
       `fluid-notion-labs/seaview/notes` (the feat/amd-radeon-r600
-      never-merge note) and gpui-bevy-spike tags to reflect the
+      never-merge note) and gpui-bevy-convention tags to reflect the
       retirement.
 
 ## Trigger & order

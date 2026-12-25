@@ -16,7 +16,7 @@ bevy = { version = "0.20.0", default-features = false, features = [
     "x11",
     "wayland",
 ] }
-gpui = { package = "gpui-unofficial", path = "../../../vendor/gpui-unofficial/crates/gpui", features = ["wgpu"] }
-gpui_wgpu = { package = "gpui-wgpu-gpui-unofficial", path = "../../../vendor/gpui-unofficial/crates/gpui_wgpu" }
+gpui = { package = "gpui-unofficial", git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "ab1ed4dd35a1e980372e3eccd9df4a011062b959", features = ["wgpu"] }
+gpui_wgpu = { package = "gpui-wgpu-gpui-unofficial", git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "ab1ed4dd35a1e980372e3eccd9df4a011062b959" }
 env_logger = "0.11"
-gpui_linux = { package = "gpui-linux-gpui-unofficial", path = "../../../vendor/gpui-unofficial/crates/gpui_linux" }
+gpui_linux = { package = "gpui-linux-gpui-unofficial", git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "ab1ed4dd35a1e980372e3eccd9df4a011062b959" }

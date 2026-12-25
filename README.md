@@ -1,4 +1,4 @@
-# gpui-bevy-spike
+# gpui-bevy-convention
 
 One wgpu device, two renderers: **gpui owns the window and event loop;
 bevy runs headless**, adopting gpui's device via

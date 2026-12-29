@@ -1,6 +1,6 @@
 [package]
 name = "gpui-bevy"
-version = "0.2.0"
+version = "0.1.1"
 edition = "2021"
 
 [dependencies]
@@ -12,5 +12,7 @@ bevy = { version = "0.20.0", default-features = false, features = [
 ] }
 gpui = { package = "gpui-unofficial", git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "ab1ed4dd35a1e980372e3eccd9df4a011062b959", features = ["wgpu"] }
 gpui_wgpu = { package = "gpui-wgpu-gpui-unofficial", git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "ab1ed4dd35a1e980372e3eccd9df4a011062b959" }
+
+[dev-dependencies]
 env_logger = "0.11"
 gpui_linux = { package = "gpui-linux-gpui-unofficial", git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "ab1ed4dd35a1e980372e3eccd9df4a011062b959" }

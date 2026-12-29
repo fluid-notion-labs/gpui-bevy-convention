@@ -3785,7 +3785,7 @@ dependencies = [
 
 [[package]]
 name = "gpui-bevy"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "bevy",
@@ -3797,7 +3797,7 @@ dependencies = [
 
 [[package]]
 name = "gpui-bevy-convention"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "bevy",
@@ -10826,43 +10826,3 @@ dependencies = [
  "syn 3.0.9",
  "winnow 1.0.4",
 ]
-
-[[patch.unused]]
-name = "gpui-apple-gpui-unofficial"
-version = "1.33.1"
-source = "git+https://github.com/fluid-notion-labs/gpui-unofficial?rev=ab1ed4dd35a1e980372e3eccd9df4a011062b959#ab1ed4dd35a1e980372e3eccd9df4a011062b959"
-
-[[patch.unused]]
-name = "gpui-macos-gpui-unofficial"
-version = "1.33.1"
-source = "git+https://github.com/fluid-notion-labs/gpui-unofficial?rev=ab1ed4dd35a1e980372e3eccd9df4a011062b959#ab1ed4dd35a1e980372e3eccd9df4a011062b959"
-
-[[patch.unused]]
-name = "gpui-platform-gpui-unofficial"
-version = "1.33.1"
-source = "git+https://github.com/fluid-notion-labs/gpui-unofficial?rev=ab1ed4dd35a1e980372e3eccd9df4a011062b959#ab1ed4dd35a1e980372e3eccd9df4a011062b959"
-
-[[patch.unused]]
-name = "gpui-web-gpui-unofficial"
-version = "1.33.1"
-source = "git+https://github.com/fluid-notion-labs/gpui-unofficial?rev=ab1ed4dd35a1e980372e3eccd9df4a011062b959#ab1ed4dd35a1e980372e3eccd9df4a011062b959"
-
-[[patch.unused]]
-name = "gpui-windows-gpui-unofficial"
-version = "1.33.1"
-source = "git+https://github.com/fluid-notion-labs/gpui-unofficial?rev=ab1ed4dd35a1e980372e3eccd9df4a011062b959#ab1ed4dd35a1e980372e3eccd9df4a011062b959"
-
-[[patch.unused]]
-name = "media-gpui-unofficial"
-version = "1.33.1"
-source = "git+https://github.com/fluid-notion-labs/gpui-unofficial?rev=ab1ed4dd35a1e980372e3eccd9df4a011062b959#ab1ed4dd35a1e980372e3eccd9df4a011062b959"
-
-[[patch.unused]]
-name = "path-gpui-unofficial"
-version = "1.33.1"
-source = "git+https://github.com/fluid-notion-labs/gpui-unofficial?rev=ab1ed4dd35a1e980372e3eccd9df4a011062b959#ab1ed4dd35a1e980372e3eccd9df4a011062b959"
-
-[[patch.unused]]
-name = "util-gpui-unofficial"
-version = "1.33.1"
-source = "git+https://github.com/fluid-notion-labs/gpui-unofficial?rev=ab1ed4dd35a1e980372e3eccd9df4a011062b959#ab1ed4dd35a1e980372e3eccd9df4a011062b959"

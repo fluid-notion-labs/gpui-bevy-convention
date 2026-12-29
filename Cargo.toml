@@ -1,6 +1,6 @@
 [package]
 name = "gpui-bevy-convention"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 
 # Bevy viewport on the textured fork's infinite-canvas-style window.
@@ -41,11 +41,6 @@ gpui_component = { package = "gpui-component", git = "https://github.com/fluid-n
 gpui_kit_assets = { package = "gpui-kit-assets", git = "https://github.com/fluid-notion-labs/gpui-kit", rev = "2950f4e9978923bfa484f8700b5d2d9e45db7ba7" }
 
 [patch.crates-io]
-# r600 compatibility patches (bevy-r600 / wgpu-r600 forks) were retired
-# 2026-07-15 when this machine moved to an RTX 5060 (Vulkan). Stock
-# crates.io bevy/wgpu/naga now; history lives in the `-disabled` fork
-# branches (docs/retire-r600.md).
-
 # Pin the gpui-unofficial closure to one git rev (the fork's own
 # [patch.crates-io] does not propagate to consumers). gpui-kit is pinned
 # to the same rev, so the graph holds one gpui copy.

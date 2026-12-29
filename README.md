@@ -1,38 +1,55 @@
 # gpui-bevy-convention
 
 One wgpu device, two renderers: **gpui owns the window and event loop;
-bevy runs headless**, adopting gpui's device via
-`RenderCreation::Manual`, renders its camera into an offscreen `Image`,
-and the frame's texture view is shown through the fork's `surface()`
-element (`SurfaceSource::Texture`) — no CPU readback.
+bevy runs headless**, adopting gpui's device via `RenderCreation::Manual`,
+renders its camera into an offscreen `Image`, and the frame's texture view
+is painted through gpui's texture surface (`SurfaceSource::Texture`) — no
+CPU readback.
 
-This repo is the **authoritative home of the bevy + gpui-wgpu + r600
-patch stack**: branch pins, upgrade state, and how the forks, vendor
-checkouts, and consumer apps connect.
+The convention pins **branches of forks** of the upstream repos. A needed
+change lives as a branch in that fork; there are no `[patch.crates-io]`
+stanzas. This file is the version table per line.
 
-It is also the **launchpad for new repos**: everything needed to start
-a new app is known here — the layering (L0–L3), the working examples,
-and the proven runtime configuration. New apps begin in this workspace,
-inherit the stack by reference, and spin out when they earn their own
-repo.
+## Version table
 
-- Patch stack reference (diagram + branch table): [`docs/patch-stack.md`](docs/patch-stack.md)
-- r600 fork details & app-level workarounds: `research/r600-bevy/index.md` (explorations)
-- gpui-bevy integration decision: `research/prime-agent/app/gp.md` (explorations)
+### trial `feat/next-wgpu31` (bevy main + gpui v0.3.0, shared wgpu 31)
+
+| repo | fork | branch | rev |
+|---|---|---|---|
+| bevy | `bevyengine/bevy` (upstream) | `main` | `0c53517e488368e0b9c4ffa907e10a982e72d4dd` |
+| gpui | `fluid-notion-labs/gpui-unofficial` | `feat/surface-texture-0.3` | (pinned at check; cut from upstream `v0.3.0` = `531fd5df`) |
+| wgpu | crates.io (both renderers) | — | `31.0.1` |
+
+Crate names on this line are upstream v0.3.0: `gpui`,
+`gpui_renderer_wgpu`, `gpui_platform_linux` (gpui feature `wgpu`).
+
+### `release/0.1` (current stable line)
+
+bevy 0.20.x / wgpu 30 + gpui-unofficial textured fork. See that branch's
+README for its pins.
+
+## Follow-up fork branches (not started; NOT patches)
+
+- `fluid-notion-labs/gpui-unofficial` `feat/texture-windows-0.3` —
+  `TextureWindowOptions` / `Window::paint_texture_window` /
+  `Window::measure_root` on v0.3.0, to bring the infinite-canvas app back.
+- `fluid-notion-labs/gpui-kit` branch building on git gpui 0.3.0 — so
+  `gpui-component` / kit assets unify with the git gpui dep (crates.io kit
+  needs crates.io gpui and cannot unify without a patch).
 
 ## Layout
 
-- `gpui-bevy/` — the **L2 integration crate**: headless bevy on gpui's
-  wgpu device, exposed as a gpui element. This is the reusable
-  `gpui-bevy` crate the layering plan calls for; bevy-version churn
-  lands here and nowhere else.
-- `src/main.rs` — the app: infinite canvas of cards (bevy viewport
-  card, git commit list, diff pane via libgit2).
-- `gpui-bevy/examples/transparent_cubes.rs` — 100-cube helix demo with
-  inspector panel.
+- `gpui-bevy/` — the L2 integration crate: headless bevy on gpui's wgpu
+  device, exposed as a gpui element (`Viewport`). bevy-version churn lands
+  here and nowhere else.
+- `gpui-bevy/examples/transparent_cubes.rs` — cube-helix demo with an
+  inspector panel; the trial's runnable target.
+
+The texture-window canvas app (`src/main.rs`, `examples/bare.rs`) is set
+aside on this trial branch: it needs gpui texture windows (see follow-up
+above). `release/0.1` keeps it.
 
 ## Status
 
-bevy **0.20.0** / wgpu **30.0.1** / gpui-unofficial textured @ wgpu 30.
-Fork branches: `bevy-r600@r600-0.20.0`, `wgpu-r600@r600-30.0.1`.
-Compiles clean; not yet runtime-tested on the r600 machine.
+Trial compile check pending the `feat/surface-texture-0.3` push + a free
+build slot. Notes: `tmp/next-wgpu31.md`.

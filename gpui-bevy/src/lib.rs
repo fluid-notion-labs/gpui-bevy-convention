@@ -46,7 +46,7 @@ use bevy::{
 use gpui::{
     prelude::*, px, App, Bounds, CursorStyle, DevicePixels, DispatchPhase, Element, ElementId,
     GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollWheelEvent, Style,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Style,
     StyleRefinement, Styled, SurfaceSource, Window,
 };
 use gpui_wgpu::{wgpu, GpuContext};
@@ -72,11 +72,14 @@ pub enum InputEvent {
     Scroll { dy: f32 },
 }
 
+/// Boxed input handler stored in the viewport's shared state.
+type InputHandler = Box<dyn Fn(InputEvent) + 'static>;
+
 struct Shared {
     view: RefCell<Option<(wgpu::TextureView, (u32, u32))>>,
     dragging: Cell<bool>,
     last_pos: Cell<Option<Point<Pixels>>>,
-    handler: RefCell<Option<Box<dyn Fn(InputEvent) + 'static>>>,
+    handler: RefCell<Option<InputHandler>>,
 }
 
 struct ViewportCore {
@@ -287,17 +290,15 @@ impl Element for ViewportElement {
 
         let core = self.viewport.0.clone();
         let scroll_hitbox = hitbox.clone();
-        window.on_mouse_event(
-            move |event: &ScrollWheelEvent, phase, window, _: &mut App| {
-                if phase != DispatchPhase::Bubble || !scroll_hitbox.is_hovered(window) {
-                    return;
-                }
-                let dy = event.delta.pixel_delta(px(20.0)).y.as_f32();
-                if let Some(handler) = core.shared.handler.borrow().as_ref() {
-                    handler(InputEvent::Scroll { dy });
-                }
-            },
-        );
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, _: &mut App| {
+            if phase != DispatchPhase::Bubble || !scroll_hitbox.is_hovered(window) {
+                return;
+            }
+            let dy = event.delta.pixel_delta(px(20.0)).y.as_f32();
+            if let Some(handler) = core.shared.handler.borrow().as_ref() {
+                handler(InputEvent::Scroll { dy });
+            }
+        });
 
         // Paint the newest frame into this element's bounds.
         if let Some((view, (width, height))) = self.viewport.0.shared.view.borrow().clone() {
@@ -319,14 +320,6 @@ impl Element for ViewportElement {
 impl Styled for ViewportElement {
     fn style(&mut self) -> &mut StyleRefinement {
         &mut self.style
-    }
-}
-
-impl IntoElement for ViewportElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 

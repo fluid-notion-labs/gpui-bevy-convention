@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use bevy::prelude::*;
 use gpui::{
     prelude::*, px, size, App, Application, Bounds, Context, FocusHandle, IntoElement,
-    ParentElement, Pixels, Render, Styled, Window, WindowBounds, WindowOptions,
+    ParentElement, Render, Styled, Window, WindowBounds, WindowOptions,
 };
 use gpui_wgpu::GpuContext;
 
@@ -51,56 +51,60 @@ fn main() {
             origin: Default::default(),
             size: size(px(900.0), px(650.0)),
         };
-        let window = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    ..Default::default()
-                },
-                |_, cx| {
-                    cx.new(|cx| OverlayView {
-                        viewport: None,
-                        focus_handle: cx.focus_handle(),
-                        controls: controls.clone(),
-                    })
-                },
-            )
-            .expect("failed to open window");
+        // v0.3.0 open_window is async (Task<Result<WindowHandle>>): spawn and
+        // await it, then build the viewport on the device the renderer filled.
+        cx.spawn(async move |cx| {
+            let window_controls = controls.clone();
+            let window = cx
+                .open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        ..Default::default()
+                    },
+                    move |_, cx| {
+                        cx.new(move |cx| OverlayView {
+                            viewport: None,
+                            focus_handle: cx.focus_handle(),
+                            controls: window_controls,
+                        })
+                    },
+                )
+                .await?;
 
-        let viewport = Viewport::new(&gpu_context, ViewportOptions {}, |app| {
-            app.insert_resource(SharedOrbit(orbit.clone()));
-            app.insert_resource(SharedControls(controls.clone()));
-            app.add_systems(Startup, setup_scene);
-            app.add_systems(Update, (orbit_camera, sync_count, update_cubes));
-        })
-        .expect("failed to build viewport");
+            let viewport = Viewport::new(&gpu_context, ViewportOptions {}, |app| {
+                app.insert_resource(SharedOrbit(orbit.clone()));
+                app.insert_resource(SharedControls(controls.clone()));
+                app.add_systems(Startup, setup_scene);
+                app.add_systems(Update, (orbit_camera, sync_count, update_cubes));
+            })?;
 
-        {
-            let orbit = orbit.clone();
-            viewport.on_input(move |event| match event {
-                InputEvent::Drag { dx, dy } => {
-                    let mut orbit = orbit.lock().unwrap();
-                    orbit.yaw -= dx * 0.01;
-                    orbit.pitch = (orbit.pitch + dy * 0.01).clamp(-1.45, 1.45);
-                }
-                InputEvent::DragStart | InputEvent::DragEnd => {}
-                InputEvent::Scroll { dy } => {
-                    let mut orbit = orbit.lock().unwrap();
-                    let factor = (-dy / 300.0).exp();
-                    orbit.distance = (orbit.distance * factor).clamp(1.5, 30.0);
-                }
-            });
-        }
+            {
+                let orbit = orbit.clone();
+                viewport.on_input(move |event| match event {
+                    InputEvent::Drag { dx, dy } => {
+                        let mut orbit = orbit.lock().unwrap();
+                        orbit.yaw -= dx * 0.01;
+                        orbit.pitch = (orbit.pitch + dy * 0.01).clamp(-1.45, 1.45);
+                    }
+                    InputEvent::DragStart | InputEvent::DragEnd => {}
+                    InputEvent::Scroll { dy } => {
+                        let mut orbit = orbit.lock().unwrap();
+                        let factor = (-dy / 300.0).exp();
+                        orbit.distance = (orbit.distance * factor).clamp(1.5, 30.0);
+                    }
+                });
+            }
 
-        window
-            .update(cx, |view: &mut OverlayView, window, cx| {
+            window.update(cx, |view: &mut OverlayView, window, cx| {
                 view.viewport = Some(viewport);
                 // Keyboard goes to the overlay div.
                 view.focus_handle.focus(window, cx);
-            })
-            .unwrap();
+            })?;
 
-        cx.activate(true);
+            cx.update(|cx| cx.activate(true));
+            anyhow::Ok(())
+        })
+        .detach_and_log_err(cx);
     });
 }
 
@@ -150,7 +154,7 @@ const DIM_FG: u32 = 0xa6adc8;
 const ACCENT: u32 = 0x89b4fa;
 
 impl Render for OverlayView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         // Keep frames coming so the scene animates.
         window.request_animation_frame();
 
@@ -326,13 +330,11 @@ const BOTTOM: f32 = -6.0;
 #[derive(Resource)]
 struct CubeAssets {
     mesh: Handle<Mesh>,
-    material: Handle<StandardMaterial>,
 }
 
 fn setup_scene(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
     controls: Res<SharedControls>,
 ) {
     use bevy::core_pipeline::tonemapping::Tonemapping;
@@ -356,11 +358,6 @@ fn setup_scene(
 
     let cube_assets = CubeAssets {
         mesh: meshes.add(Cuboid::from_length(0.45)),
-        material: materials.add(StandardMaterial {
-            base_color: Color::srgb(0.9, 0.4, 0.2),
-            reflectance: 0.1,
-            ..default()
-        }),
     };
 
     let target = controls.0.lock().unwrap().target_count;

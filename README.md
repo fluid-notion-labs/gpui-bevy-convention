@@ -51,5 +51,7 @@ above). `release/0.1` keeps it.
 
 ## Status
 
-Trial compile check pending the `feat/surface-texture-0.3` push + a free
-build slot. Notes: `tmp/next-wgpu31.md`.
+Trial compiles clean: `cargo check --all-targets` + clippy `-D warnings` green
+(bevy main + gpui `feat/surface-texture-0.3` @ `6e8b226f`, wgpu 31.0.1).
+Headless run deferred (windowed-only platform; no headless compositor). Notes:
+`tmp/next-wgpu31.md`.

@@ -20,7 +20,11 @@ bevy = { git = "https://github.com/bevyengine/bevy", rev = "0c53517e488368e0b9c4
     "x11",
     "wayland",
 ] }
-gpui = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", branch = "feat/surface-texture-0.3", features = ["wgpu"] }
-gpui_wgpu = { package = "gpui_renderer_wgpu", git = "https://github.com/fluid-notion-labs/gpui-unofficial", branch = "feat/surface-texture-0.3" }
-gpui_linux = { package = "gpui_platform_linux", git = "https://github.com/fluid-notion-labs/gpui-unofficial", branch = "feat/surface-texture-0.3" }
+gpui = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "6e8b226f0decbdfa63683a9edb8078bb9adea865", features = ["wgpu"] }
+gpui_wgpu = { package = "gpui_renderer_wgpu", git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "6e8b226f0decbdfa63683a9edb8078bb9adea865" }
+
+# Example-only: the platform (window/event loop) and logger are app concerns,
+# not part of the renderer-agnostic integration lib.
+[dev-dependencies]
+gpui_linux = { package = "gpui_platform_linux", git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "6e8b226f0decbdfa63683a9edb8078bb9adea865" }
 env_logger = "0.11"

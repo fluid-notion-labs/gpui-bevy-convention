@@ -1,5 +1,7 @@
 # gpui-bevy-convention
 
+> **0.1 is stale (frozen spike).** It pins the `gpui-unofficial` fork at wgpu 30 with bevy 0.20.1 and is kept only for reference. The maintained convention is 0.2 (`release/0.2`). Do not build new work on this branch.
+
 One wgpu device, two renderers: **gpui owns the window and event loop;
 bevy runs headless**, adopting gpui's device via
 `RenderCreation::Manual`, renders its camera into an offscreen `Image`,

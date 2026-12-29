@@ -1,11 +1,11 @@
 [package]
 name = "gpui-bevy"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 
-# Trial pins (feat/next-wgpu31): bevy git main on wgpu 31 + gpui v0.3.0-based
+# Convention pins (release/0.2 line): bevy git main on wgpu 31 + gpui v0.3.0-based
 # fork branch feat/surface-texture-0.3 (wgpu 31.0.1). One wgpu 31 device shared
-# by both renderers. See tmp/next-wgpu31.md.
+# by both renderers. See README.md version table.
 
 [dependencies]
 anyhow = "1"

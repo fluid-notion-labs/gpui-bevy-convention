@@ -1,7 +1,7 @@
-# Trial workspace (feat/next-wgpu31): the shared-device bevy viewport lives in
-# gpui-bevy. The texture-window canvas app (src/main.rs, examples/bare.rs) needs
-# gpui texture windows, which are outside the surface-port scope, so it is set
-# aside on this branch; release/0.1 keeps it. See tmp/next-wgpu31.md.
+# Convention workspace (release/0.2 line): the shared-device bevy viewport lives
+# in gpui-bevy. The texture-window canvas app (src/main.rs, examples/bare.rs)
+# needs gpui texture windows, which are outside the surface-port scope, so it is
+# set aside on this line; release/0.1 (stale) keeps it. See README.md.
 [workspace]
 resolver = "2"
 members = ["gpui-bevy"]

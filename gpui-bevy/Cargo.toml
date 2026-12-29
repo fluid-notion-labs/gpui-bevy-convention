@@ -3,9 +3,13 @@ name = "gpui-bevy"
 version = "0.1.0"
 edition = "2021"
 
+# Trial pins (feat/next-wgpu31): bevy git main on wgpu 31 + gpui v0.3.0-based
+# fork branch feat/surface-texture-0.3 (wgpu 31.0.1). One wgpu 31 device shared
+# by both renderers. See tmp/next-wgpu31.md.
+
 [dependencies]
 anyhow = "1"
-bevy = { version = "0.20.0", default-features = false, features = [
+bevy = { git = "https://github.com/bevyengine/bevy", rev = "0c53517e488368e0b9c4ffa907e10a982e72d4dd", default-features = false, features = [
     "2d",
     "3d",
     "ui",
@@ -16,7 +20,7 @@ bevy = { version = "0.20.0", default-features = false, features = [
     "x11",
     "wayland",
 ] }
-gpui = { package = "gpui-unofficial", git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "ab1ed4dd35a1e980372e3eccd9df4a011062b959", features = ["wgpu"] }
-gpui_wgpu = { package = "gpui-wgpu-gpui-unofficial", git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "ab1ed4dd35a1e980372e3eccd9df4a011062b959" }
+gpui = { git = "https://github.com/fluid-notion-labs/gpui-unofficial", branch = "feat/surface-texture-0.3", features = ["wgpu"] }
+gpui_wgpu = { package = "gpui_renderer_wgpu", git = "https://github.com/fluid-notion-labs/gpui-unofficial", branch = "feat/surface-texture-0.3" }
+gpui_linux = { package = "gpui_platform_linux", git = "https://github.com/fluid-notion-labs/gpui-unofficial", branch = "feat/surface-texture-0.3" }
 env_logger = "0.11"
-gpui_linux = { package = "gpui-linux-gpui-unofficial", git = "https://github.com/fluid-notion-labs/gpui-unofficial", rev = "ab1ed4dd35a1e980372e3eccd9df4a011062b959" }

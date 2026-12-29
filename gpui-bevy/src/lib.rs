@@ -33,27 +33,23 @@ use bevy::{
     camera::RenderTarget,
     prelude::*,
     render::{
-        renderer::{
-            RenderAdapter, RenderAdapterInfo, RenderDevice, RenderInstance, RenderQueue,
-        },
         render_asset::RenderAssets,
         render_resource::{Extent3d, TextureFormat, TextureUsages},
+        renderer::{RenderAdapter, RenderAdapterInfo, RenderDevice, RenderInstance, RenderQueue},
         settings::RenderCreation,
         texture::GpuImage,
-        RenderPlugin,
-        RenderApp,
+        RenderApp, RenderPlugin,
     },
     window::{ExitCondition, WindowPlugin},
     winit::WinitPlugin,
 };
 use gpui::{
-    prelude::*,
-    px, App, Bounds, Pixels, CursorStyle, DevicePixels, DispatchPhase, Element, ElementId,
+    prelude::*, px, App, Bounds, CursorStyle, DevicePixels, DispatchPhase, Element, ElementId,
     GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Point, ScrollWheelEvent, Style,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollWheelEvent, Style,
     StyleRefinement, Styled, SurfaceSource, Window,
 };
-use gpui_wgpu::{GpuContext, wgpu};
+use gpui_wgpu::{wgpu, GpuContext};
 
 /// Initial size of the offscreen render target, before the first paint
 /// reports the element's real bounds.
@@ -103,28 +99,20 @@ impl Viewport {
         _options: ViewportOptions,
         configure: impl FnOnce(&mut BevyApp),
     ) -> anyhow::Result<Self> {
-        let (device, queue, adapter_info, adapter, instance) = gpu_context
-            .with_context(|c| {
-                (
-                    c.device.clone(),
-                    c.queue.clone(),
-                    c.adapter.get_info(),
-                    c.adapter.clone(),
-                    c.instance.clone(),
-                )
-            })
-            .ok_or_else(|| {
-                anyhow::anyhow!("GpuContext not initialised: open a gpui window first")
-            })?;
+        // Upstream v0.3.0 GpuContext is Rc<RefCell<Option<WgpuContext>>>: the
+        // first window's renderer fills it, so read the shared device back after
+        // open_window. The instance is bound to the platform's display connection.
+        let ctx = gpu_context.borrow();
+        let c = ctx.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("GpuContext not initialised: open a gpui window first")
+        })?;
+        let device = c.device.clone();
+        let queue = c.queue.clone();
+        let adapter_info = c.adapter.get_info();
+        let adapter = c.adapter.clone();
+        let instance = c.instance.clone();
 
-        let app = EmbeddedBevy::new(
-            device,
-            queue,
-            adapter_info,
-            adapter,
-            instance,
-            configure,
-        );
+        let app = EmbeddedBevy::new(device, queue, adapter_info, adapter, instance, configure);
         Ok(Viewport(Rc::new(ViewportCore {
             inner: RefCell::new(app),
             shared: Rc::new(Shared {
@@ -252,21 +240,19 @@ impl Element for ViewportElement {
 
         let core = self.viewport.0.clone();
         let down_hitbox = hitbox.clone();
-        window.on_mouse_event(
-            move |event: &MouseDownEvent, phase, window, _: &mut App| {
-                if phase != DispatchPhase::Bubble
-                    || event.button != MouseButton::Left
-                    || !down_hitbox.is_hovered(window)
-                {
-                    return;
-                }
-                core.shared.dragging.set(true);
-                core.shared.last_pos.set(Some(event.position));
-                if let Some(handler) = core.shared.handler.borrow().as_ref() {
-                    handler(InputEvent::DragStart);
-                }
-            },
-        );
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _: &mut App| {
+            if phase != DispatchPhase::Bubble
+                || event.button != MouseButton::Left
+                || !down_hitbox.is_hovered(window)
+            {
+                return;
+            }
+            core.shared.dragging.set(true);
+            core.shared.last_pos.set(Some(event.position));
+            if let Some(handler) = core.shared.handler.borrow().as_ref() {
+                handler(InputEvent::DragStart);
+            }
+        });
 
         let core = self.viewport.0.clone();
         window.on_mouse_event(
@@ -411,7 +397,12 @@ impl EmbeddedBevy {
         app.finish();
         app.cleanup();
 
-        Self { app, target, size: INITIAL_SIZE, last_update_ms: 0.0 }
+        Self {
+            app,
+            target,
+            size: INITIAL_SIZE,
+            last_update_ms: 0.0,
+        }
     }
 
     /// The render target's current size.

@@ -13,23 +13,26 @@
 //!
 //! Run with `cargo run -p gpui-bevy --example transparent_cubes`.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use bevy::prelude::*;
 use gpui::{
-    prelude::*,
-    px, App, Application, Bounds, Context, FocusHandle, IntoElement, ParentElement, Pixels, Render,
-    Styled, Window, WindowBounds, WindowOptions, size,
+    prelude::*, px, size, App, Application, Bounds, Context, FocusHandle, IntoElement,
+    ParentElement, Pixels, Render, Styled, Window, WindowBounds, WindowOptions,
 };
-use gpui_wgpu::{GpuContext, GpuContextConfig};
+use gpui_wgpu::GpuContext;
 
 use gpui_bevy::{InputEvent, Viewport, ViewportOptions};
 
 fn main() {
     let _ = env_logger::try_init();
 
-    let config = GpuContextConfig::default().with_all_adapter_features(true);
-    let gpu_context = GpuContext::new(config);
+    // Empty shared handle: the first window's renderer fills it with an instance
+    // bound to the platform's display connection. Read the device back after
+    // open_window (Viewport::new below runs after the window opens).
+    let gpu_context: GpuContext = Rc::new(RefCell::new(None));
     let platform = gpui_linux::current_platform_with_gpu(gpu_context.clone());
 
     let orbit = Arc::new(Mutex::new(OrbitState {
@@ -64,16 +67,12 @@ fn main() {
             )
             .expect("failed to open window");
 
-        let viewport = Viewport::new(
-            &gpu_context,
-            ViewportOptions {},
-            |app| {
-                app.insert_resource(SharedOrbit(orbit.clone()));
-                app.insert_resource(SharedControls(controls.clone()));
-                app.add_systems(Startup, setup_scene);
-                app.add_systems(Update, (orbit_camera, sync_count, update_cubes));
-            },
-        )
+        let viewport = Viewport::new(&gpu_context, ViewportOptions {}, |app| {
+            app.insert_resource(SharedOrbit(orbit.clone()));
+            app.insert_resource(SharedControls(controls.clone()));
+            app.add_systems(Startup, setup_scene);
+            app.add_systems(Update, (orbit_camera, sync_count, update_cubes));
+        })
         .expect("failed to build viewport");
 
         {
@@ -219,30 +218,31 @@ fn inspector_panel(controls: &Controls, shared: Arc<Mutex<Controls>>) -> impl In
                 f(&mut shared.lock().unwrap());
             })
     };
-    let shape_button = |label: &'static str, shape: Shape, active: bool, shared: Arc<Mutex<Controls>>| {
-        gpui::div()
-            .id(label)
-            .px_2()
-            .py_0p5()
-            .rounded_sm()
-            .bg(if active {
-                gpui::rgb(ACCENT)
-            } else {
-                gpui::rgb(0x45475a)
-            })
-            .hover(|style| style.bg(gpui::rgb(0x585b70)))
-            .cursor_pointer()
-            .text_xs()
-            .text_color(if active {
-                gpui::rgb(0x11111b)
-            } else {
-                gpui::rgb(ROW_FG)
-            })
-            .child(label)
-            .on_click(move |_, _, _| {
-                shared.lock().unwrap().shape = shape;
-            })
-    };
+    let shape_button =
+        |label: &'static str, shape: Shape, active: bool, shared: Arc<Mutex<Controls>>| {
+            gpui::div()
+                .id(label)
+                .px_2()
+                .py_0p5()
+                .rounded_sm()
+                .bg(if active {
+                    gpui::rgb(ACCENT)
+                } else {
+                    gpui::rgb(0x45475a)
+                })
+                .hover(|style| style.bg(gpui::rgb(0x585b70)))
+                .cursor_pointer()
+                .text_xs()
+                .text_color(if active {
+                    gpui::rgb(0x11111b)
+                } else {
+                    gpui::rgb(ROW_FG)
+                })
+                .child(label)
+                .on_click(move |_, _, _| {
+                    shared.lock().unwrap().shape = shape;
+                })
+        };
 
     gpui::div()
         .absolute()
@@ -453,8 +453,11 @@ fn update_cubes(
                 0.8 + t * 4.0
             }
         };
-        transform.translation =
-            Vec3::new(spiral.angle.cos() * radius, spiral.y, spiral.angle.sin() * radius);
+        transform.translation = Vec3::new(
+            spiral.angle.cos() * radius,
+            spiral.y,
+            spiral.angle.sin() * radius,
+        );
         // Tumble along the helix tangent.
         transform.rotation =
             Quat::from_rotation_y(-spiral.angle) * Quat::from_rotation_x(spiral.angle * 0.5);
